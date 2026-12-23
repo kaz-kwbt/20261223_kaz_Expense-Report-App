@@ -334,7 +334,7 @@
     }
     const tbody = $("step2-tbody");
     if (!state.workingItems.length) {
-      tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">明細がありません。Step 1 で仕訳帳を読み込むか、手動追加してください。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">明細がありません。Step 1 で仕訳帳を読み込むか、手動追加してください。</td></tr>`;
       return;
     }
 
@@ -348,13 +348,37 @@
             ? `<span class="badge badge-info" title="${esc(item.match_reason)}">ルール</span>`
             : `<span class="badge badge-warn">要確認</span>`;
 
+        const cn = item.change_notes || {};
+        const catNote = cn.category || item.match_reason || "";
+        const payeeNote =
+          cn.payee ||
+          (item.location
+            ? item.payee && item.payee !== item.location
+              ? `位置「${item.location}」→「${item.payee}」`
+              : `元(位置): ${item.location}`
+            : "");
+        const remarksNote =
+          cn.remarks || (item.summary ? `元(摘要): ${item.summary}` : "");
+        const creditNote =
+          cn.receipt_type || (item.credit ? `元(贷方): ${item.credit}` : "");
+
+        const payeeChanged = Boolean(item.location && item.payee && item.payee !== item.location);
+        const remarksChanged = Boolean(item.summary && item.remarks !== item.summary);
+
         const isMod = state.modifiedIds.has(item.id);
         return `
           <tr data-item-id="${esc(item.id)}">
             <td><strong>${no}</strong></td>
             <td><input type="date" data-field="date" value="${esc(item.date)}" /></td>
-            <td><input type="text" list="category-datalist" data-field="category" value="${esc(item.category)}" placeholder="出張旅費 等" /></td>
-            <td><input type="text" data-field="payee" value="${esc(item.payee)}" placeholder="支払先" /></td>
+            <td>${confBadge}</td>
+            <td>
+              <input type="text" list="category-datalist" data-field="category" value="${esc(item.category)}" placeholder="出張旅費 等" />
+              ${catNote ? `<div class="source-diff">${esc(catNote)}</div>` : ""}
+            </td>
+            <td>
+              <input type="text" data-field="payee" value="${esc(item.payee)}" placeholder="支払先" />
+              ${payeeNote ? `<div class="source-diff ${payeeChanged ? "changed" : ""}">${esc(payeeNote)}</div>` : ""}
+            </td>
             <td>
               <select data-field="has_receipt">
                 <option value="有" ${item.has_receipt === "有" ? "selected" : ""}>有</option>
@@ -367,14 +391,15 @@
                 <option value="paper" ${item.receipt_type === "paper" ? "selected" : ""}>紙</option>
                 <option value="none" ${item.receipt_type === "none" ? "selected" : ""}>不要</option>
               </select>
+              ${creditNote ? `<div class="source-diff">${esc(creditNote)}</div>` : ""}
             </td>
             <td><input type="number" data-field="amount" value="${Number(item.amount || 0)}" style="text-align:right;" /></td>
-            <td><input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" /></td>
             <td>
-              <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-                ${confBadge}
-                <button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="このパターンを学習辞書に保存">💾 学習</button>
-              </div>
+              <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" />
+              ${remarksNote ? `<div class="source-diff ${remarksChanged ? "changed" : ""}">${esc(remarksNote)}</div>` : ""}
+            </td>
+            <td>
+              <button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="場所・摘要 → 内容・支払先・備考・種別を学習辞書に保存">💾 学習</button>
             </td>
           </tr>
         `;
@@ -644,10 +669,11 @@
   }
 
   function renderReceiptLinks() {
-    const paperCount = state.workingItems.filter(
-      (i) => i.has_receipt === "有" && i.receipt_type === "paper"
-    ).length;
-    $("sheet2-summary-badge").textContent = `電子画像 ${state.receiptLinks.length} 枚 / 紙 ${paperCount} 件`;
+    const paperNos = state.workingItems
+      .map((i, idx) => (i.has_receipt === "有" && i.receipt_type === "paper" ? idx + 1 : null))
+      .filter(Boolean);
+    const paperCount = paperNos.length;
+    $("sheet2-summary-badge").textContent = `証憑ID順（電子 E-01〜 ${state.receiptLinks.length} 枚 / 紙 P-01〜 ${paperCount} 件）`;
 
     const container = $("receipt-links-list");
     if (!state.receiptLinks.length && paperCount === 0) {
@@ -655,33 +681,43 @@
       return;
     }
 
-    const cards = state.receiptLinks.map(
-      (link) => `
+    const sortedLinks = [...state.receiptLinks].sort(
+      (a, b) => Math.min(...a.item_nos) - Math.min(...b.item_nos)
+    );
+
+    const cards = sortedLinks.map((link, idx) => {
+      const rid = `E-${String(idx + 1).padStart(2, "0")}`;
+      const nos = [...link.item_nos].sort((a, b) => a - b);
+      const refNote =
+        nos.length > 1
+          ? `No.${nos[0]} に画像添付、No.${nos.slice(1).join(", ")} は「${rid}参照」行として 1行1明細 で出力`
+          : `No.${nos[0]} に画像添付（1行1明細）`;
+      return `
       <div class="link-card">
         <img src="${esc(link.image_url)}" alt="${esc(link.filename)}" />
         <div class="link-card-body">
           <div class="no-pills">
-            ${link.item_nos.map((n) => `<span class="badge badge-info">No.${n}</span>`).join("")}
+            <span class="badge badge-success">${rid}</span>
+            ${nos.map((n) => `<span class="badge badge-info">No.${n}</span>`).join("")}
           </div>
           <div class="thumb-name" title="${esc(link.filename)}">${esc(link.filename)}</div>
+          <div class="source-diff">${esc(refNote)}</div>
         </div>
         <button class="btn btn-danger btn-sm" data-remove-link="${esc(link.id)}">解除</button>
       </div>
-    `
-    );
+    `;
+    });
 
     if (paperCount > 0) {
-      const paperNos = state.workingItems
-        .map((i, idx) => (i.has_receipt === "有" && i.receipt_type === "paper" ? idx + 1 : null))
-        .filter(Boolean);
       cards.push(`
         <div class="link-card">
           <div style="font-size:28px;width:60px;text-align:center;">🧾</div>
           <div class="link-card-body">
             <div class="no-pills">
+              <span class="badge badge-neutral">P-01〜P-${String(paperCount).padStart(2, "0")}</span>
               ${paperNos.map((n) => `<span class="badge badge-neutral">No.${n}</span>`).join("")}
             </div>
-            <div class="hint">Sheet2 に自動で「紙」と記入されます</div>
+            <div class="hint">電子証憑の後ろに 1行1明細 で「紙」と出力されます</div>
           </div>
         </div>
       `);

@@ -175,6 +175,10 @@ def _find_total_row(ws) -> int:
     return 34
 
 
+REF_FILL = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+MUTED_FONT = Font(name=FONT_NAME, size=10, italic=True, color="475569")
+
+
 def _prepare_sheet1(
     wb: openpyxl.Workbook,
     *,
@@ -192,19 +196,25 @@ def _prepare_sheet1(
     start_row = 8
     total_row = _find_total_row(ws)
     capacity = total_row - start_row
+    target_rows = max(1, len(items))
 
-    # Dynamically expand if more items than template capacity
-    if len(items) > capacity:
-        extra = len(items) - capacity
+    # Dynamically adjust table row count to match exact item count (no excess blank rows)
+    if target_rows > capacity:
+        extra = target_rows - capacity
         ws.insert_rows(total_row, amount=extra)
         for new_r in range(total_row, total_row + extra):
             ws.row_dimensions[new_r].height = ws.row_dimensions[start_row].height or 22.0
             for col in range(1, 8):
                 _copy_cell_style(ws.cell(start_row, col), ws.cell(new_r, col))
         total_row += extra
+    elif target_rows < capacity:
+        excess = capacity - target_rows
+        ws.delete_rows(start_row + target_rows, amount=excess)
+        total_row -= excess
 
-    # Clear all item rows cleanly before writing
+    # Clear item rows cleanly before writing
     for r in range(start_row, total_row):
+        ws.row_dimensions[r].height = ws.row_dimensions[start_row].height or 22.0
         for col in range(1, 8):
             ws.cell(r, col).value = None
 
@@ -220,7 +230,9 @@ def _prepare_sheet1(
         ws.cell(r, 6, int(item.get("amount", 0)))
         ws.cell(r, 7, (item.get("remarks") or "").strip())
 
-    # Update SUM formula
+    # Update SUM formula right below the last item row
+    ws.row_dimensions[total_row].height = 22.9
+    ws.cell(total_row, 5, "合計")
     ws.cell(total_row, 6, f"=SUM(F{start_row}:F{total_row - 1})")
 
 
@@ -231,7 +243,12 @@ def _prepare_sheet2(
     receipt_links: list[dict[str, Any]],
     screenshot_dir: str,
 ) -> list[io.BytesIO]:
-    """Rebuild Sheet2 cleanly with '紙' rows and cell-fitted receipt images."""
+    """Rebuild Sheet2 using Option A: 1 row per item, sorted by Receipt ID (E-01.., P-01..).
+
+    For multi-item electronic screenshots, the first item row embeds the cell-fitted image
+    and subsequent rows under the same Receipt ID show a concise reference note without
+    duplicating the image.
+    """
     if "Sheet2" in wb.sheetnames:
         idx = wb.sheetnames.index("Sheet2")
         del wb["Sheet2"]
@@ -239,107 +256,166 @@ def _prepare_sheet2(
     else:
         ws2 = wb.create_sheet("Sheet2")
 
-    ws2.column_dimensions["A"].width = 11.0
-    ws2.column_dimensions["B"].width = 70.0  # ~495px wide
+    col_widths = {
+        "A": 9.5,   # 明細番号
+        "B": 12.0,  # 日付
+        "C": 24.0,  # 支払先
+        "D": 12.0,  # 金額
+        "E": 7.5,   # 種別
+        "F": 9.5,   # 証憑ID
+        "G": 62.0,  # 領収書 (~440px wide)
+    }
+    for col, width in col_widths.items():
+        ws2.column_dimensions[col].width = width
 
     # Header row
     ws2.row_dimensions[1].height = 24.0
-    for col, title in ((1, "番号"), (2, "領収書")):
+    headers = (
+        (1, "明細番号"),
+        (2, "日付"),
+        (3, "支払先"),
+        (4, "金額"),
+        (5, "種別"),
+        (6, "証憑ID"),
+        (7, "領収書"),
+    )
+    for col, title in headers:
         cell = ws2.cell(1, col, title)
         cell.font = Font(name=FONT_NAME, size=11, bold=True)
         cell.fill = HEADER_FILL
         cell.border = THIN_BORDER
         cell.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Assemble ordered entries: paper items + electronic receipt links
-    entries: list[dict[str, Any]] = []
+    item_by_no = {idx: item for idx, item in enumerate(items, start=1)}
 
-    for idx, item in enumerate(items, start=1):
-        if item.get("has_receipt", "有") == "有" and item.get("receipt_type") == "paper":
-            entries.append(
-                {
-                    "sort_key": idx,
-                    "item_nos": [idx],
-                    "kind": "paper",
-                }
-            )
-
+    # 1. Electronic receipt groups sorted by smallest item_no -> E-01, E-02, ...
+    electronic_groups: list[dict[str, Any]] = []
     for link in receipt_links:
         nos = sorted({int(n) for n in link.get("item_nos", []) if str(n).isdigit()})
         if not nos:
             continue
-        entries.append(
+        electronic_groups.append(
             {
                 "sort_key": nos[0],
                 "item_nos": nos,
-                "kind": "image",
                 "image_id": link.get("image_id", ""),
-                "label": link.get("label", ""),
             }
         )
+    electronic_groups.sort(key=lambda g: g["sort_key"])
 
-    entries.sort(key=lambda e: (e["sort_key"], 0 if e["kind"] == "paper" else 1))
+    # 2. Paper receipt rows sorted by item_no -> P-01, P-02, ...
+    paper_nos = [
+        idx
+        for idx, item in enumerate(items, start=1)
+        if item.get("has_receipt", "有") == "有" and item.get("receipt_type") == "paper"
+    ]
 
-    # Max image display dimensions inside col B (width=70 ≈ 490px)
-    max_img_w_px = 465
-    max_img_h_px = 420
+    # Max image display dimensions inside col G (width=62 ≈ 440px)
+    max_img_w_px = 420
+    max_img_h_px = 400
     keep_buffers: list[io.BytesIO] = []
 
+    def _write_meta_cells(row_idx: int, item_no: int, kind_label: str, receipt_id: str) -> None:
+        item = item_by_no.get(item_no, {})
+        d = _parse_date(item.get("date"))
+
+        c_no = ws2.cell(row_idx, 1, item_no)
+        c_no.alignment = Alignment(horizontal="center", vertical="center")
+
+        c_date = ws2.cell(row_idx, 2, d if d else item.get("date", ""))
+        c_date.number_format = "yyyy/m/d"
+        c_date.alignment = Alignment(horizontal="center", vertical="center")
+
+        c_payee = ws2.cell(row_idx, 3, (item.get("payee") or "").strip())
+        c_payee.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        c_amt = ws2.cell(row_idx, 4, int(item.get("amount", 0)))
+        c_amt.number_format = "#,##0_);[Red](#,##0)"
+        c_amt.alignment = Alignment(horizontal="right", vertical="center")
+
+        c_kind = ws2.cell(row_idx, 5, kind_label)
+        c_kind.alignment = Alignment(horizontal="center", vertical="center")
+
+        c_rid = ws2.cell(row_idx, 6, receipt_id)
+        c_rid.alignment = Alignment(horizontal="center", vertical="center")
+
+        for col in range(1, 7):
+            cell = ws2.cell(row_idx, col)
+            cell.font = Font(name=FONT_NAME, size=11)
+            cell.border = THIN_BORDER
+
     cur_row = 2
-    for entry in entries:
-        nos = entry["item_nos"]
-        a_cell = ws2.cell(cur_row, 1, nos[0] if len(nos) == 1 else "\n".join(map(str, nos)))
-        a_cell.font = Font(name=FONT_NAME, size=11)
-        a_cell.border = THIN_BORDER
-        a_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-        b_cell = ws2.cell(cur_row, 2)
-        b_cell.font = Font(name=FONT_NAME, size=11)
-        b_cell.border = THIN_BORDER
+    # Write Electronic receipts (E-01, E-02, ...)
+    for e_idx, group in enumerate(electronic_groups, start=1):
+        receipt_id = f"E-{e_idx:02d}"
+        nos = group["item_nos"]
+        primary_no = nos[0]
 
-        if entry["kind"] == "paper":
-            b_cell.value = "紙"
-            b_cell.alignment = Alignment(horizontal="left", vertical="center")
-            ws2.row_dimensions[cur_row].height = max(26.0, 18.0 * len(nos) + 8.0)
-        else:
-            img_id = entry.get("image_id", "")
-            img_path = resolve_receipt_id(img_id, screenshot_dir)
-            with PILImage.open(img_path) as pil_img:
-                pil_img = ImageOps.exif_transpose(pil_img)
-                if pil_img.mode not in ("RGB", "RGBA"):
-                    pil_img = pil_img.convert("RGB")
-                orig_w, orig_h = pil_img.size
+        for pos, item_no in enumerate(nos):
+            _write_meta_cells(cur_row, item_no, "電子", receipt_id)
+            g_cell = ws2.cell(cur_row, 7)
+            g_cell.border = THIN_BORDER
 
-                # Scale down proportionally to fit neatly inside cell frame
-                scale = min(max_img_w_px / max(orig_w, 1), max_img_h_px / max(orig_h, 1), 1.0)
-                disp_w = max(1, int(round(orig_w * scale)))
-                disp_h = max(1, int(round(orig_h * scale)))
+            if pos == 0:
+                img_path = resolve_receipt_id(group["image_id"], screenshot_dir)
+                with PILImage.open(img_path) as pil_img:
+                    pil_img = ImageOps.exif_transpose(pil_img)
+                    if pil_img.mode not in ("RGB", "RGBA"):
+                        pil_img = pil_img.convert("RGB")
+                    orig_w, orig_h = pil_img.size
 
-                # Also keep stored image reasonably sized (~2x display for crisp print quality)
-                save_scale = min((max_img_w_px * 2) / max(orig_w, 1), (max_img_h_px * 2) / max(orig_h, 1), 1.0)
-                if save_scale < 1.0:
-                    pil_img = pil_img.resize(
-                        (max(1, int(round(orig_w * save_scale))), max(1, int(round(orig_h * save_scale)))),
-                        PILImage.Resampling.LANCZOS,
+                    scale = min(max_img_w_px / max(orig_w, 1), max_img_h_px / max(orig_h, 1), 1.0)
+                    disp_w = max(1, int(round(orig_w * scale)))
+                    disp_h = max(1, int(round(orig_h * scale)))
+
+                    save_scale = min(
+                        (max_img_w_px * 2) / max(orig_w, 1),
+                        (max_img_h_px * 2) / max(orig_h, 1),
+                        1.0,
                     )
+                    if save_scale < 1.0:
+                        pil_img = pil_img.resize(
+                            (
+                                max(1, int(round(orig_w * save_scale))),
+                                max(1, int(round(orig_h * save_scale))),
+                            ),
+                            PILImage.Resampling.LANCZOS,
+                        )
 
-                buf = io.BytesIO()
-                pil_img.save(buf, format="PNG", optimize=True)
-                buf.seek(0)
-                keep_buffers.append(buf)
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="PNG", optimize=True)
+                    buf.seek(0)
+                    keep_buffers.append(buf)
 
-            xl_img = XLImage(buf)
-            xl_img.width = disp_w
-            xl_img.height = disp_h
-            ws2.add_image(xl_img, f"B{cur_row}")
+                xl_img = XLImage(buf)
+                xl_img.width = disp_w
+                xl_img.height = disp_h
+                ws2.add_image(xl_img, f"G{cur_row}")
+                ws2.row_dimensions[cur_row].height = max(disp_h * 0.75 + 14.0, 28.0)
+            else:
+                g_cell.value = f"↑ 証憑ID {receipt_id}（No.{primary_no}）の画像を参照"
+                g_cell.font = MUTED_FONT
+                g_cell.fill = REF_FILL
+                g_cell.alignment = Alignment(horizontal="left", vertical="center")
+                ws2.row_dimensions[cur_row].height = 24.0
 
-            # 1 px ≈ 0.75 pt; add padding so image stays inside borders
-            ws2.row_dimensions[cur_row].height = max(disp_h * 0.75 + 14.0, 24.0 * len(nos) + 8.0)
+            cur_row += 1
 
+    # Write Paper receipts (P-01, P-02, ...)
+    for p_idx, item_no in enumerate(paper_nos, start=1):
+        receipt_id = f"P-{p_idx:02d}"
+        _write_meta_cells(cur_row, item_no, "紙", receipt_id)
+        g_cell = ws2.cell(cur_row, 7, "紙")
+        g_cell.font = Font(name=FONT_NAME, size=11)
+        g_cell.border = THIN_BORDER
+        g_cell.alignment = Alignment(horizontal="left", vertical="center")
+        ws2.row_dimensions[cur_row].height = 24.0
         cur_row += 1
 
     last_row = max(1, cur_row - 1)
-    ws2.auto_filter.ref = f"A1:B{last_row}"
+    ws2.auto_filter.ref = f"A1:G{last_row}"
+    ws2.print_title_rows = "1:1"
     ws2.page_setup.orientation = ws2.ORIENTATION_PORTRAIT
     ws2.page_setup.paperSize = ws2.PAPERSIZE_A4
     ws2.sheet_properties.pageSetUpPr.fitToPage = True

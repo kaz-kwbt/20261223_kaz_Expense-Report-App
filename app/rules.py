@@ -171,14 +171,22 @@ def estimate_expense_fields(
     # Check learned dictionary first
     learned_match = _match_learned(loc, summ, rules.get("learned_rules", []))
     if learned_match and not learned_match.get("_soft_location_match"):
+        learned_payee = learned_match.get("payee", loc or summ)
+        learned_remarks = learned_match.get("remarks", "")
         return {
             "category": learned_match.get("category", ""),
-            "payee": learned_match.get("payee", loc or summ),
-            "remarks": learned_match.get("remarks", ""),
+            "payee": learned_payee,
+            "remarks": learned_remarks,
             "has_receipt": learned_match.get("has_receipt", "有"),
             "receipt_type": learned_match.get("receipt_type", "paper"),
             "confidence": "learned",
             "match_reason": "学習辞書（完全一致）",
+            "change_notes": {
+                "category": "学習辞書（完全一致）",
+                "payee": f"位置「{loc}」→「{learned_payee}」" if loc and learned_payee != loc else (f"元(位置): {loc}" if loc else ""),
+                "remarks": f"元(摘要): {summ}" if summ else "",
+                "receipt_type": f"元(贷方): {cred}" if cred else "",
+            },
         }
 
     # Determine transit operator pattern (common in 记账_日元: 位置=駅名, 摘要=鉄道会社)
@@ -208,17 +216,33 @@ def estimate_expense_fields(
                 if kw.lower() in combined_low:
                     category = rule.get("category", "")
                     confidence = rule.get("confidence", "rule")
-                    match_reason = f"ルール一致: {kw}"
+                    match_reason = f"キーワード「{kw}」"
                     break
             if category:
                 break
 
-    if matched_transit:
+    if learned_match and learned_match.get("_soft_location_match") and learned_match.get("payee"):
+        payee = learned_match["payee"]
+        remarks = summ if summ and summ != payee else (loc if loc and loc != payee else "")
+        payee_note = (
+            f"学習: 位置「{loc}」→「{payee}」"
+            if loc and payee != loc
+            else (f"元(位置): {loc}" if loc else "")
+        )
+    elif matched_transit:
         payee = summ
         remarks = loc if loc and loc != summ else ""
+        payee_note = f"交通ルール: 摘要「{summ}」を採用（元 位置: {loc or '-'}）"
     else:
         payee = loc or summ
         remarks = summ if loc and summ and summ != loc else ""
+        payee_note = f"元(位置): {loc}" if loc else (f"元(摘要): {summ}" if summ else "")
+
+    remarks_note = (
+        f"交通ルール: 位置「{loc}」→ 備考（元 摘要: {summ}）"
+        if matched_transit and loc
+        else (f"元(摘要): {summ}" if summ else "")
+    )
 
     # Predict receipt type (electronic vs paper)
     receipt_type = "paper"
@@ -252,4 +276,10 @@ def estimate_expense_fields(
         "receipt_type": receipt_type,
         "confidence": confidence,
         "match_reason": match_reason,
+        "change_notes": {
+            "category": match_reason,
+            "payee": payee_note,
+            "remarks": remarks_note,
+            "receipt_type": f"元(贷方): {cred}" if cred else "",
+        },
     }

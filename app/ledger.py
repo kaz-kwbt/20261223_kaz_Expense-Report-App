@@ -262,6 +262,7 @@ def read_ledger(
                     "receipt_type": est["receipt_type"],
                     "confidence": est["confidence"],
                     "match_reason": est["match_reason"],
+                    "change_notes": est.get("change_notes", {}),
                 }
             )
     finally:

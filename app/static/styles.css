@@ -404,6 +404,18 @@ input:focus, select:focus {
   font-size: 12.5px;
 }
 
+.source-diff {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #94a3b8;
+  word-break: break-word;
+}
+
+.source-diff.changed {
+  color: #64748b;
+}
+
 .empty-cell {
   text-align: center;
   color: var(--text-muted);

@@ -88,7 +88,7 @@ def test_learning_dictionary_persistence(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(rules_mod, "USER_RULES_PATH", tmp_path / "rules.json")
 
     rules_mod.learn_rule(
-        location="星乃珈琲店",
+        location="星乃珈琲店 梅田",
         summary="打合せコーヒー",
         category="会議費",
         payee="星乃珈琲店",
@@ -96,8 +96,9 @@ def test_learning_dictionary_persistence(tmp_path: Path, monkeypatch) -> None:
         receipt_type="paper",
     )
     loaded = rules_mod.load_rules()
+    # Exact match
     est = rules_mod.estimate_expense_fields(
-        location="星乃珈琲店",
+        location="星乃珈琲店 梅田",
         summary="打合せコーヒー",
         credit="现金",
         amount=1100,
@@ -108,6 +109,20 @@ def test_learning_dictionary_persistence(tmp_path: Path, monkeypatch) -> None:
     assert est["payee"] == "星乃珈琲店"
     assert est["remarks"] == "顧客打合せ"
     assert est["receipt_type"] == "paper"
+
+    # Location match with different summary in a future month ALSO inherits learned payee!
+    est_next_month = rules_mod.estimate_expense_fields(
+        location="星乃珈琲店 梅田",
+        summary="来客用アイスコーヒー",
+        credit="现金",
+        amount=900,
+        rules=loaded,
+    )
+    assert est_next_month["confidence"] == "learned"
+    assert est_next_month["category"] == "会議費"
+    assert est_next_month["payee"] == "星乃珈琲店"
+    assert est_next_month["remarks"] == "来客用アイスコーヒー"
+    assert "星乃珈琲店 梅田" in est_next_month["change_notes"]["payee"]
 
 
 def test_validation_detects_missing_and_duplicate() -> None:
@@ -186,18 +201,40 @@ def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) 
     assert ws1["E38"].value == "合計"
     assert ws1["F38"].value == "=SUM(F8:F37)"
 
+    # Sheet2 Option A: 1 row per item, sorted by Receipt ID (E-01.., then P-01..)
     ws2 = wb["Sheet2"]
-    assert ws2["A1"].value == "番号"
-    assert ws2["B1"].value == "領収書"
-    assert ws2["A2"].value == "1\n2"
+    assert [ws2.cell(1, c).value for c in range(1, 8)] == [
+        "明細番号",
+        "日付",
+        "支払先",
+        "金額",
+        "種別",
+        "証憑ID",
+        "領収書",
+    ]
+    # E-01 first row (No.1) has embedded image
+    assert ws2["A2"].value == 1
+    assert ws2["E2"].value == "電子"
+    assert ws2["F2"].value == "E-01"
+    # E-01 second row (No.2) references E-01 without duplicating image
+    assert ws2["A3"].value == 2
+    assert ws2["E3"].value == "電子"
+    assert ws2["F3"].value == "E-01"
+    assert "E-01" in str(ws2["G3"].value)
+    assert "No.1" in str(ws2["G3"].value)
     assert len(ws2._images) == 1
-    assert ws2["A3"].value == 3
-    assert ws2["B3"].value == "紙"
+    # Paper items follow as P-01..
+    assert ws2["A4"].value == 3
+    assert ws2["E4"].value == "紙"
+    assert ws2["F4"].value == "P-01"
+    assert ws2["G4"].value == "紙"
+    assert ws2.auto_filter.ref == "A1:G31"
     wb.close()
 
-    # Second export on same day MUST NOT overwrite existing file
+    # Second export with only 3 items: Sheet1 shrinks tightly to 3 rows (rows 8..10, 合計 on row 11)
+    # and MUST NOT overwrite existing file
     res2 = export_expense_report(
-        items=items[:2],
+        items=items[:3],
         receipt_links=[{"image_id": "folder::icoca.png", "item_nos": [1, 2]}],
         creator_name="川端",
         applicant_name="冯熙",
@@ -210,6 +247,14 @@ def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) 
     assert res2["filename"] == "20261223_川端_経費精算書_2.xlsx"
     assert res2["renamed_to_avoid_overwrite"] is True
 
+    wb2 = openpyxl.load_workbook(res2["output_path"])
+    ws1_small = wb2["Sheet1"]
+    assert ws1_small["A8"].value == 1
+    assert ws1_small["A10"].value == 3
+    assert ws1_small["E11"].value == "合計"
+    assert ws1_small["F11"].value == "=SUM(F8:F10)"
+    wb2.close()
+
 
 def test_api_smoke() -> None:
     client = TestClient(app)
@@ -219,7 +264,7 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.1.0"
+    assert r_meta.json()["version"] == "0.2.0"
 
     r_rules = client.get("/api/rules")
     assert r_rules.status_code == 200
