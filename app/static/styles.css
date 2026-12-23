@@ -211,6 +211,8 @@ body {
   font-weight: 600;
   font-size: 13px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -388,6 +390,80 @@ input:focus, select:focus {
 
 .data-table tr.row-warn {
   background: #fffbeb;
+}
+
+.data-table tr.row-excluded {
+  opacity: 0.55;
+  background: #f8fafc;
+}
+
+.data-table tr.row-excluded td {
+  color: var(--text-muted);
+}
+
+.data-table tr.row-excluded input,
+.data-table tr.row-excluded select {
+  background: #f1f5f9;
+  text-decoration: line-through;
+  color: #64748b;
+}
+
+.action-cell {
+  white-space: nowrap;
+}
+
+.action-cell-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.toggle-excluded {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.setup-tip {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+}
+
+.setup-tip summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--primary);
+  user-select: none;
+}
+
+.setup-tip ol {
+  margin: 8px 0 2px;
+  padding-left: 20px;
+  color: var(--text);
+}
+
+.setup-tip li {
+  margin-bottom: 4px;
+}
+
+.setup-tip code {
+  background: #e2e8f0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11.5px;
 }
 
 .data-table td.num, .data-table th.num {

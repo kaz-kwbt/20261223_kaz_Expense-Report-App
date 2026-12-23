@@ -60,21 +60,26 @@ def acquire_access_token_silent(client_id: str, tenant_id: str = "common") -> di
     with _lock:
         if not (client_id or "").strip():
             return None
-        pca, cache = _build_msal_app(client_id, tenant_id)
-        accounts = pca.get_accounts()
-        if not accounts:
+        if not TOKEN_CACHE_PATH.exists():
             return None
-        result = pca.acquire_token_silent(SCOPES, account=accounts[0])
-        _save_cache(cache)
-        if result and "access_token" in result:
-            return {
-                "access_token": result["access_token"],
-                "account": {
-                    "username": accounts[0].get("username", ""),
-                    "name": result.get("id_token_claims", {}).get("name", "")
-                    or accounts[0].get("username", ""),
-                },
-            }
+        try:
+            pca, cache = _build_msal_app(client_id, tenant_id)
+            accounts = pca.get_accounts()
+            if not accounts:
+                return None
+            result = pca.acquire_token_silent(SCOPES, account=accounts[0])
+            _save_cache(cache)
+            if result and "access_token" in result:
+                return {
+                    "access_token": result["access_token"],
+                    "account": {
+                        "username": accounts[0].get("username", ""),
+                        "name": result.get("id_token_claims", {}).get("name", "")
+                        or accounts[0].get("username", ""),
+                    },
+                }
+        except Exception:
+            return None
         return None
 
 

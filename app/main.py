@@ -9,24 +9,27 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.calendar_ics import fetch_calendar_events
-from app.config import DEFAULT_OUTPUT_DIR, get_path_status, load_config, save_config
+from app.config import DEFAULT_OUTPUT_DIR, load_config, save_config
 from app.exporter import export_expense_report
 from app.ledger import (
     extract_last_expense_date_from_bytes,
-    inspect_previous_reports,
-    read_ledger,
     read_ledger_bytes,
 )
 from app import onedrive
 from app.receipts import (
-    list_folder_screenshots,
     list_uploaded_receipts,
     resolve_receipt_path,
     save_cropped_image,
     save_data_url_image,
     save_uploaded_image,
 )
-from app.rules import delete_learned_rule, learn_rule, load_rules
+from app.rules import (
+    add_keyword_rule,
+    delete_keyword_rule,
+    delete_learned_rule,
+    learn_rule,
+    load_rules,
+)
 from app.validator import validate_expense_report
 from app.version import APP_VERSION
 
@@ -37,13 +40,14 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 class ConfigUpdate(BaseModel):
-    ledger_path: str | None = None
+    onedrive_client_id: str | None = None
+    onedrive_tenant_id: str | None = None
+    onedrive_ledger_path: str | None = None
     ledger_sheet: str | None = None
     default_debit_filter: str | None = None
-    reports_dir: str | None = None
-    template_path: str | None = None
-    screenshot_dir: str | None = None
-    output_dir: str | None = None
+    onedrive_reports_dir: str | None = None
+    onedrive_screenshot_dir: str | None = None
+    onedrive_output_dir: str | None = None
     creator_name: str | None = None
     applicant_name: str | None = None
     department: str | None = None
@@ -51,12 +55,6 @@ class ConfigUpdate(BaseModel):
     web_excel_url: str | None = None
     google_calendar_url: str | None = None
     google_calendar_ical_url: str | None = None
-    onedrive_client_id: str | None = None
-    onedrive_tenant_id: str | None = None
-    onedrive_ledger_path: str | None = None
-    onedrive_reports_dir: str | None = None
-    onedrive_screenshot_dir: str | None = None
-    onedrive_output_dir: str | None = None
 
 
 class LedgerLoadRequest(BaseModel):
@@ -65,7 +63,11 @@ class LedgerLoadRequest(BaseModel):
     debit_filter: str | None = None
     start_date: str | None = None
     end_date: str | None = None
-    source: str = "local"  # "local" or "onedrive"
+
+
+class KeywordRuleRequest(BaseModel):
+    keywords: list[str]
+    category: str
 
 
 class OneDriveImportImageRequest(BaseModel):
@@ -111,9 +113,7 @@ class ExportRequest(BaseModel):
     department: str | None = None
     application_date: str | None = None
     creation_date: str | None = None
-    template_path: str | None = None
-    output_dir: str | None = None
-    upload_to_onedrive: bool = False
+    upload_to_onedrive: bool = True
     onedrive_output_dir: str | None = None
 
 
@@ -132,7 +132,6 @@ def get_meta() -> dict[str, Any]:
     return {
         "version": APP_VERSION,
         "config": cfg,
-        "path_status": get_path_status(cfg),
         "onedrive_status": od_status,
         "default_output_dir": str(DEFAULT_OUTPUT_DIR),
     }
@@ -141,17 +140,14 @@ def get_meta() -> dict[str, Any]:
 @app.put("/api/config")
 def update_config(payload: ConfigUpdate) -> dict[str, Any]:
     cfg = save_config(payload.model_dump(exclude_none=True))
+    od_status = onedrive.get_auth_status(
+        cfg.get("onedrive_client_id", ""),
+        cfg.get("onedrive_tenant_id", "common"),
+    )
     return {
         "config": cfg,
-        "path_status": get_path_status(cfg),
+        "onedrive_status": od_status,
     }
-
-
-@app.get("/api/reports/previous")
-def get_previous_reports(reports_dir: str | None = Query(default=None)) -> dict[str, Any]:
-    cfg = load_config()
-    target_dir = reports_dir if reports_dir is not None else cfg.get("reports_dir", "")
-    return inspect_previous_reports(target_dir)
 
 
 @app.post("/api/ledger/load")
@@ -164,56 +160,34 @@ def load_ledger_endpoint(req: LedgerLoadRequest) -> dict[str, Any]:
         else cfg.get("default_debit_filter", "应收账款 天山アルテック")
     )
 
-    if req.source == "onedrive":
-        remote_path = (req.ledger_path or cfg.get("onedrive_ledger_path", "")).strip()
-        if not remote_path:
-            raise HTTPException(
-                status_code=400,
-                detail="OneDrive クラウド上の仕訳帳パスが設定されていません。「参照」から選択するか設定画面で入力してください。",
-            )
-        try:
-            raw_bytes = onedrive.download_file_bytes(
-                cfg.get("onedrive_client_id", ""),
-                cfg.get("onedrive_tenant_id", "common"),
-                remote_path,
-            )
-            return read_ledger_bytes(
-                raw_bytes=raw_bytes,
-                source_label=f"OneDrive:/{remote_path}",
-                sheet_name=sheet_name,
-                debit_filter=debit_filter,
-                start_date=req.start_date,
-                end_date=req.end_date,
-            )
-        except PermissionError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"OneDrive からの読み込みに失敗しました: {exc}") from exc
-
-    ledger_path = (req.ledger_path or cfg.get("ledger_path", "")).strip()
-    if not ledger_path:
+    remote_path = (req.ledger_path or cfg.get("onedrive_ledger_path", "")).strip()
+    if not remote_path:
         raise HTTPException(
             status_code=400,
-            detail="仕訳帳 Excel のパスが設定されていません。設定画面または入力欄で指定してください。",
+            detail="OneDrive 上の仕訳帳パスが設定されていません。「📂 OneDrive から選択」または設定画面で指定してください。",
         )
     try:
-        return read_ledger(
-            ledger_path=ledger_path,
+        raw_bytes = onedrive.download_file_bytes(
+            cfg.get("onedrive_client_id", ""),
+            cfg.get("onedrive_tenant_id", "common"),
+            remote_path,
+        )
+        return read_ledger_bytes(
+            raw_bytes=raw_bytes,
+            source_label=f"OneDrive:/{remote_path}",
             sheet_name=sheet_name,
             debit_filter=debit_filter,
             start_date=req.start_date,
             end_date=req.end_date,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"仕訳帳の読み込みに失敗しました: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"OneDrive からの読み込みに失敗しました: {exc}") from exc
 
 
 @app.post("/api/ledger/upload")
@@ -415,32 +389,50 @@ def learn_rule_endpoint(req: LearnRuleRequest) -> dict[str, Any]:
         has_receipt=req.has_receipt,
         match_mode=req.match_mode,
     )
-    return {"learned_count": len(updated.get("learned_rules", [])), "rules": updated}
+    return {
+        "learned_count": len(updated.get("learned_rules", [])) + len(updated.get("keyword_rules", [])),
+        "rules": updated,
+    }
 
 
 @app.delete("/api/rules/learned/{rule_id}")
 def delete_learned_rule_endpoint(rule_id: str) -> dict[str, Any]:
     updated = delete_learned_rule(rule_id)
-    return {"learned_count": len(updated.get("learned_rules", [])), "rules": updated}
+    return {
+        "learned_count": len(updated.get("learned_rules", [])) + len(updated.get("keyword_rules", [])),
+        "rules": updated,
+    }
+
+
+@app.post("/api/rules/keyword")
+def add_keyword_rule_endpoint(req: KeywordRuleRequest) -> dict[str, Any]:
+    updated = add_keyword_rule(req.keywords, req.category)
+    return {
+        "learned_count": len(updated.get("learned_rules", [])) + len(updated.get("keyword_rules", [])),
+        "rules": updated,
+    }
+
+
+@app.delete("/api/rules/keyword/{rule_id}")
+def delete_keyword_rule_endpoint(rule_id: str) -> dict[str, Any]:
+    updated = delete_keyword_rule(rule_id)
+    return {
+        "learned_count": len(updated.get("learned_rules", [])) + len(updated.get("keyword_rules", [])),
+        "rules": updated,
+    }
 
 
 @app.get("/api/receipts/list")
-def list_receipts_endpoint(screenshot_dir: str | None = Query(default=None)) -> dict[str, Any]:
-    cfg = load_config()
-    folder = screenshot_dir if screenshot_dir is not None else cfg.get("screenshot_dir", "")
+def list_receipts_endpoint() -> dict[str, Any]:
     return {
-        "screenshot_dir": folder,
-        "folder_exists": bool(folder and Path(folder).is_dir()),
-        "folder_images": list_folder_screenshots(folder),
         "uploaded_images": list_uploaded_receipts(),
     }
 
 
 @app.get("/api/receipts/image")
 def get_receipt_image(source: str = Query(...), name: str = Query(...)) -> FileResponse:
-    cfg = load_config()
     try:
-        path = resolve_receipt_path(source, name, cfg.get("screenshot_dir", ""))
+        path = resolve_receipt_path(source, name, "")
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -469,11 +461,10 @@ def paste_receipt_endpoint(req: PasteImageRequest) -> dict[str, Any]:
 
 @app.post("/api/receipts/crop")
 def crop_receipt_endpoint(req: CropImageRequest) -> dict[str, Any]:
-    cfg = load_config()
     try:
         return save_cropped_image(
             source_image_id=req.image_id,
-            screenshot_dir=cfg.get("screenshot_dir", ""),
+            screenshot_dir="",
             crop_x=req.crop_x,
             crop_y=req.crop_y,
             crop_w=req.crop_w,
@@ -494,19 +485,50 @@ def validate_endpoint(req: ValidateRequest) -> dict[str, Any]:
     )
 
 
+def _find_latest_onedrive_template(cfg: dict[str, Any]) -> tuple[bytes | None, str]:
+    """Download the latest previous report from OneDrive (read-only) to reuse exact company formatting."""
+    import re
+
+    folder = (cfg.get("onedrive_reports_dir") or "").strip()
+    client_id = (cfg.get("onedrive_client_id") or "").strip()
+    tenant_id = cfg.get("onedrive_tenant_id", "common")
+    if not folder or not client_id:
+        return None, ""
+    if not onedrive.acquire_access_token_silent(client_id, tenant_id):
+        return None, ""
+    try:
+        listing = onedrive.list_children(client_id, tenant_id, folder)
+        candidates = [
+            e
+            for e in listing["entries"]
+            if not e["is_folder"]
+            and e["name"].lower().endswith(".xlsx")
+            and not e["name"].startswith("~$")
+            and ("精算" in e["name"] or "expense" in e["name"].lower())
+        ]
+        if not candidates:
+            return None, ""
+        candidates.sort(
+            key=lambda e: (
+                re.match(r"^(\d{8})", e["name"]).group(1) if re.match(r"^(\d{8})", e["name"]) else "00000000",
+                e.get("last_modified", ""),
+            ),
+            reverse=True,
+        )
+        latest = candidates[0]
+        raw = onedrive.download_file_bytes(client_id, tenant_id, latest["path"])
+        return raw, f"OneDrive:/{latest['path']}"
+    except Exception:
+        return None, ""
+
+
 @app.post("/api/export")
 def export_endpoint(req: ExportRequest) -> dict[str, Any]:
     cfg = load_config()
     if not req.items:
         raise HTTPException(status_code=400, detail="出力対象の明細が 0 件です")
 
-    template_path = (req.template_path or cfg.get("template_path", "")).strip()
-    if not template_path and cfg.get("reports_dir"):
-        prev = inspect_previous_reports(cfg.get("reports_dir", ""))
-        if prev.get("found"):
-            template_path = prev["latest_report_path"]
-
-    output_dir = (req.output_dir or cfg.get("output_dir") or cfg.get("reports_dir") or "").strip()
+    tpl_bytes, tpl_label = _find_latest_onedrive_template(cfg)
 
     try:
         result = export_expense_report(
@@ -517,21 +539,31 @@ def export_endpoint(req: ExportRequest) -> dict[str, Any]:
             department=req.department or cfg.get("department", "天山アルテック大阪事務所"),
             application_date=req.application_date,
             creation_date=req.creation_date,
-            template_path=template_path,
-            screenshot_dir=cfg.get("screenshot_dir", ""),
-            output_dir=output_dir,
+            template_bytes=tpl_bytes,
+            template_label=tpl_label,
+            screenshot_dir="",
+            output_dir="",
         )
         if req.upload_to_onedrive:
-            od_folder = (req.onedrive_output_dir or cfg.get("onedrive_output_dir") or cfg.get("onedrive_reports_dir") or "").strip()
-            out_bytes = Path(result["output_path"]).read_bytes()
-            od_res = onedrive.upload_file_bytes(
+            od_folder = (
+                req.onedrive_output_dir
+                or cfg.get("onedrive_output_dir")
+                or cfg.get("onedrive_reports_dir")
+                or ""
+            ).strip()
+            if cfg.get("onedrive_client_id") and onedrive.acquire_access_token_silent(
                 cfg.get("onedrive_client_id", ""),
                 cfg.get("onedrive_tenant_id", "common"),
-                od_folder,
-                result["filename"],
-                out_bytes,
-            )
-            result["onedrive_upload"] = od_res
+            ):
+                out_bytes = Path(result["output_path"]).read_bytes()
+                od_res = onedrive.upload_file_bytes(
+                    cfg.get("onedrive_client_id", ""),
+                    cfg.get("onedrive_tenant_id", "common"),
+                    od_folder,
+                    result["filename"],
+                    out_bytes,
+                )
+                result["onedrive_upload"] = od_res
         return result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Excel 出力に失敗しました: {exc}") from exc

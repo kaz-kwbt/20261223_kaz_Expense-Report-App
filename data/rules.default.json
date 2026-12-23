@@ -47,34 +47,40 @@
   ],
   "keyword_rules": [
     {
+      "id": "kw_transit",
+      "origin": "初期",
       "keywords": ["JR", "西鉄", "地下鉄", "メトロ", "阪急", "阪神", "京阪", "近鉄", "南海", "モノレール", "タクシー", "バス", "Smart EX", "発車オーライネット", "新幹線", "航空", "ANA", "JAL", "Peach", "Trip.com", "ホテル", "Hotel", "ニューガイア", "東横イン", "アパホテル", "ルートイン", "ドーミーイン", "宿泊", "駐車場", "タイムズ"],
-      "category": "出張旅費",
-      "confidence": "rule"
+      "category": "出張旅費"
     },
     {
+      "id": "kw_lab",
+      "origin": "初期",
       "keywords": ["ビバホーム", "コーナン", "カインズ", "ホームセンター", "モノタロウ", "MonotaRO", "ミスミ", "MISUMI", "アズワン", "秋月電子", "アルミ", "ボルト", "ナット", "座金", "実験", "工具", "部品"],
-      "category": "実験用品",
-      "confidence": "rule"
+      "category": "実験用品"
     },
     {
+      "id": "kw_office",
+      "origin": "初期",
       "keywords": ["印刷", "コピー", "プリント", "文具", "ファイル", "クリアファイル"],
-      "category": "事務用品費",
-      "confidence": "rule"
+      "category": "事務用品費"
     },
     {
+      "id": "kw_meeting",
+      "origin": "初期",
       "keywords": ["カフェ", "スターバックス", "ドトール", "タリーズ", "珈琲", "コーヒー", "打合せ", "打ち合わせ"],
-      "category": "会議費",
-      "confidence": "rule"
+      "category": "会議費"
     },
     {
+      "id": "kw_welfare",
+      "origin": "初期",
       "keywords": ["健康診断", "クリニック", "病院", "健診"],
-      "category": "福利厚生費",
-      "confidence": "rule"
+      "category": "福利厚生費"
     },
     {
+      "id": "kw_comm",
+      "origin": "初期",
       "keywords": ["郵便", "レターパック", "ヤマト", "佐川", "宅急便", "切手"],
-      "category": "通信費",
-      "confidence": "rule"
+      "category": "通信費"
     }
   ],
   "electronic_credit_keywords": [

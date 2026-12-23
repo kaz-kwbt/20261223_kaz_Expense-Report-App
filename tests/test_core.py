@@ -265,7 +265,8 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.4.0"
+    assert r_meta.json()["version"] == "0.5.0"
+    assert "ledger_path" not in r_meta.json()["config"]
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]
     assert "google_calendar_ical_url" in r_meta.json()["config"]
@@ -275,6 +276,7 @@ def test_api_smoke() -> None:
     r_rules = client.get("/api/rules")
     assert r_rules.status_code == 200
     assert "categories" in r_rules.json()
+    assert len(r_rules.json()["keyword_rules"]) >= 6
 
 
 def test_ledger_upload_endpoint(tmp_path: Path) -> None:

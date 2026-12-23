@@ -64,8 +64,18 @@
   }
 
   // ---------- Navigation ----------
+  function getActiveItems() {
+    return state.workingItems.filter((w) => !w.excluded);
+  }
+
+  function updateDictCountPill(rulesObj) {
+    const r = rulesObj || state.rules || {};
+    const total = (r.learned_rules || []).length + (r.keyword_rules || []).length;
+    $("learned-count-pill").textContent = String(total);
+  }
+
   function goToStep(step) {
-    if (step >= 2 && state.workingItems.length === 0 && state.ledgerItems.some((i) => i.selected)) {
+    if (step >= 2 && state.ledgerItems.length > 0) {
       syncWorkingItemsFromStep1();
     }
     state.currentStep = step;
@@ -76,6 +86,9 @@
       el.classList.toggle("active", el.id === `step-${step}`);
     });
 
+    if (step === 1 && state.ledgerItems.length > 0) {
+      renderStep1Table();
+    }
     if (step === 2) {
       renderStep2();
       loadCalendarEventsForWorkingItems(false);
@@ -90,16 +103,28 @@
   }
 
   function syncWorkingItemsFromStep1() {
-    const existingById = new Map(state.workingItems.map((w) => [w.id, w]));
-    const selected = state.ledgerItems.filter((i) => i.selected);
-    const merged = selected.map((item) => {
-      const prev = existingById.get(item.id);
-      if (prev) return { ...prev, amount: item.amount };
-      return { ...item, source_date: item.date };
+    if (state.workingItems.length === 0) {
+      state.workingItems = state.ledgerItems.map((item) => ({
+        ...item,
+        source_date: item.date,
+        excluded: !item.selected,
+      }));
+      return;
+    }
+    // Keep existing order and user edits, but sync selection/exclusion status from Step 1
+    const ledgerById = new Map(state.ledgerItems.map((i) => [i.id, i]));
+    const updated = state.workingItems.map((w) => {
+      const src = ledgerById.get(w.id);
+      if (src) return { ...w, excluded: !src.selected };
+      return w;
     });
-    // Preserve any manually added rows
-    const manual = state.workingItems.filter((w) => w.is_manual);
-    state.workingItems = [...merged, ...manual];
+    const existingIds = new Set(updated.map((w) => w.id));
+    state.ledgerItems.forEach((item) => {
+      if (!existingIds.has(item.id)) {
+        updated.push({ ...item, source_date: item.date, excluded: !item.selected });
+      }
+    });
+    reorderWorkingItems(updated);
   }
 
   function buildGoogleCalendarDayUrl(isoDate) {
@@ -114,9 +139,11 @@
   }
 
   function reorderWorkingItems(newOrderItems) {
-    // Remap receiptLinks & checkedItemNos so Step 3 links follow rows seamlessly
-    const oldNoById = new Map(state.workingItems.map((it, idx) => [it.id, idx + 1]));
-    const newNoById = new Map(newOrderItems.map((it, idx) => [it.id, idx + 1]));
+    // Remap receiptLinks & checkedItemNos based on ACTIVE (non-excluded) sequential No. 1..N
+    const oldActive = state.workingItems.filter((w) => !w.excluded);
+    const newActive = newOrderItems.filter((w) => !w.excluded);
+    const oldNoById = new Map(oldActive.map((it, idx) => [it.id, idx + 1]));
+    const newNoById = new Map(newActive.map((it, idx) => [it.id, idx + 1]));
     const oldToNew = new Map();
     oldNoById.forEach((oldNo, id) => {
       const newNo = newNoById.get(id);
@@ -124,13 +151,15 @@
     });
 
     state.workingItems = newOrderItems;
-    state.receiptLinks = state.receiptLinks.map((link) => ({
-      ...link,
-      item_nos: link.item_nos
-        .map((n) => oldToNew.get(n))
-        .filter(Boolean)
-        .sort((a, b) => a - b),
-    }));
+    state.receiptLinks = state.receiptLinks
+      .map((link) => ({
+        ...link,
+        item_nos: link.item_nos
+          .map((n) => oldToNew.get(n))
+          .filter(Boolean)
+          .sort((a, b) => a - b),
+      }))
+      .filter((link) => link.item_nos.length > 0);
     state.checkedItemNos = new Set(
       [...state.checkedItemNos].map((n) => oldToNew.get(n)).filter(Boolean)
     );
@@ -153,25 +182,18 @@
       const [meta, rules] = await Promise.all([api("/api/meta"), api("/api/rules")]);
       state.version = meta.version;
       state.config = meta.config;
-      state.pathStatus = meta.path_status;
       state.onedriveStatus = meta.onedrive_status || { configured: false, signed_in: false };
       state.rules = rules;
 
       $("version-badge").textContent = `v${state.version}`;
-      $("learned-count-pill").textContent = String((rules.learned_rules || []).length);
+      updateDictCountPill(rules);
 
       applyConfigToUI(meta.config);
       renderOneDriveAuthUI();
       renderCategoryHelpers();
       updateFilenamePreview();
 
-      if (!meta.config.onedrive_client_id && meta.config.ledger_path) {
-        switchLedgerTab("local");
-      }
-
       if (state.onedriveStatus.signed_in && meta.config.onedrive_reports_dir) {
-        checkPreviousReports(true);
-      } else if (meta.config.reports_dir) {
         checkPreviousReports(true);
       }
     } catch (err) {
@@ -183,13 +205,10 @@
     $("meta-creator").value = cfg.creator_name || "川端";
     $("meta-applicant").value = cfg.applicant_name || "冯熙";
     $("meta-department").value = cfg.department || "天山アルテック大阪事務所";
-    $("ledger-path").value = cfg.ledger_path || "";
     $("od-ledger-path").value = cfg.onedrive_ledger_path || "";
     $("ledger-sheet").value = cfg.ledger_sheet || "记账_日元";
     $("ledger-debit").value = cfg.default_debit_filter || "应收账款 天山アルテック";
-    $("export-output-dir").value = cfg.output_dir || cfg.reports_dir || "";
     $("export-od-dir").value = cfg.onedrive_output_dir || cfg.onedrive_reports_dir || "";
-    $("export-template-path").value = cfg.template_path || "";
     $("checklist-addressee").textContent = cfg.receipt_addressee || "天山アルテック株式会社";
   }
 
@@ -197,7 +216,7 @@
     document.querySelectorAll("[data-ledger-tab]").forEach((b) =>
       b.classList.toggle("active", b.dataset.ledgerTab === tabName)
     );
-    ["onedrive", "local", "upload"].forEach((t) => {
+    ["onedrive", "upload"].forEach((t) => {
       const el = $(`ledger-tab-${t}`);
       if (el) el.classList.toggle("active", t === tabName);
     });
@@ -402,29 +421,21 @@
   // ---------- Step 1: Previous Reports & Ledger Load ----------
   async function checkPreviousReports(silent = false) {
     try {
-      let res = null;
-      if (state.onedriveStatus?.signed_in && state.config.onedrive_reports_dir) {
-        res = await api("/api/onedrive/reports/previous");
+      if (!state.onedriveStatus?.signed_in) {
+        if (!silent) toast("先に OneDrive にサインインしてください");
+        return;
       }
-      if (!res || !res.found) {
-        res = await api("/api/reports/previous");
-      }
+      const res = await api("/api/onedrive/reports/previous");
       const banner = $("prev-report-banner");
       if (!res.found) {
         banner.classList.add("hidden");
-        if (!silent) toast("過去の精算書フォルダが未設定か、対象ファイルが見つかりませんでした");
+        if (!silent) toast("OneDrive の過去精算書フォルダが未設定か、対象ファイルが見つかりませんでした");
         return;
-      }
-      if (res.source !== "onedrive") {
-        state.latestTemplatePath = res.latest_report_path;
-        if (!$("export-template-path").value) {
-          $("export-template-path").value = res.latest_report_path;
-        }
       }
       banner.classList.remove("hidden");
       banner.innerHTML = `
         <div>
-          <strong>前回精算書を検出${res.source === "onedrive" ? "（OneDriveクラウド）" : ""}：</strong> ${esc(res.latest_report_name)}
+          <strong>前回精算書を検出（OneDrive）：</strong> ${esc(res.latest_report_name)}
           ${res.last_expense_date ? `（最終明細日：<code>${esc(res.last_expense_date)}</code> → おすすめ開始日：<code>${esc(res.suggested_start_date)}</code>）` : ""}
         </div>
         ${res.suggested_start_date ? `<button id="btn-apply-suggested-range" class="btn btn-primary btn-sm">この期間を適用</button>` : ""}
@@ -461,25 +472,19 @@
     toast(`${data.total_extracted} 件を昇順で読み込みました（元ファイル未変更）`, "success");
   }
 
-  async function loadLedger(source = "local") {
-    const ledgerPath =
-      source === "onedrive" ? $("od-ledger-path").value.trim() : $("ledger-path").value.trim();
+  async function loadLedger() {
+    const ledgerPath = $("od-ledger-path").value.trim();
     const sheetName = $("ledger-sheet").value.trim() || "记账_日元";
     const debitFilter = $("ledger-debit").value.trim();
     const startDate = $("filter-start").value || null;
     const endDate = $("filter-end").value || null;
 
     if (!ledgerPath) {
-      toast(
-        source === "onedrive"
-          ? "OneDrive 上の仕訳帳パスを選択または入力してください"
-          : "ローカル仕訳帳 Excel のパスを入力してください",
-        "error"
-      );
+      toast("OneDrive 上の仕訳帳パスを選択または入力してください", "error");
       return;
     }
 
-    const btn = source === "onedrive" ? $("btn-load-ledger-od") : $("btn-load-ledger");
+    const btn = $("btn-load-ledger-od");
     const origText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "読み込み中...";
@@ -488,7 +493,6 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          source,
           ledger_path: ledgerPath,
           sheet_name: sheetName,
           debit_filter: debitFilter,
@@ -649,7 +653,7 @@
       }
       return;
     }
-    const dates = state.workingItems
+    const dates = getActiveItems()
       .map((i) => i.date)
       .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d || ""))
       .sort();
@@ -674,24 +678,47 @@
     }
   }
 
+  function toggleItemExcluded(itemId, excludedFlag) {
+    const nextItems = state.workingItems.map((w) =>
+      w.id === itemId ? { ...w, excluded: excludedFlag } : w
+    );
+    const ledgerMatch = state.ledgerItems.find((i) => i.id === itemId);
+    if (ledgerMatch) ledgerMatch.selected = !excludedFlag;
+    reorderWorkingItems(nextItems);
+    renderStep2();
+    toast(excludedFlag ? "明細を除外しました（いつでも「↩ 復元」で戻せます）" : "明細を復元しました", "success");
+  }
+
   function renderStep2() {
-    if (state.workingItems.length === 0 && state.ledgerItems.some((i) => i.selected)) {
+    if (state.workingItems.length === 0 && state.ledgerItems.length > 0) {
       syncWorkingItemsFromStep1();
     }
+    const excludedCount = state.workingItems.filter((w) => w.excluded).length;
+    const exCountEl = $("excluded-count");
+    if (exCountEl) exCountEl.textContent = String(excludedCount);
+
+    const showExcluded = $("toggle-show-excluded") ? $("toggle-show-excluded").checked : true;
     const tbody = $("step2-tbody");
-    if (!state.workingItems.length) {
+    const visibleEntries = state.workingItems
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => showExcluded || !item.excluded);
+
+    if (!visibleEntries.length) {
       tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">明細がありません。Step 1 で仕訳帳を読み込むか、手動追加してください。</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = state.workingItems
-      .map((item, idx) => {
-        const no = idx + 1;
+    let activeSeq = 0;
+    tbody.innerHTML = visibleEntries
+      .map(({ item, idx }) => {
+        const isEx = Boolean(item.excluded);
+        const noCell = isEx
+          ? `<span class="badge badge-neutral">除外済</span>`
+          : `<span class="drag-handle" title="ドラッグして並び替え">⋮⋮</span><strong>${++activeSeq}</strong>`;
+
         const confBadge =
-          item.confidence === "learned"
+          item.confidence === "learned" || item.confidence === "rule"
             ? `<span class="badge badge-success" title="${esc(item.match_reason)}">学習辞書</span>`
-            : item.confidence === "rule"
-            ? `<span class="badge badge-info" title="${esc(item.match_reason)}">ルール</span>`
             : `<span class="badge badge-warn">要確認</span>`;
 
         const cn = item.change_notes || {};
@@ -714,47 +741,54 @@
         const remarksChanged = Boolean(item.summary && item.remarks !== item.summary);
 
         const isMod = state.modifiedIds.has(item.id);
+        const dis = isEx ? "disabled" : "";
+
+        const actionButtons = isEx
+          ? `<button class="btn btn-secondary btn-sm" data-restore-row="${esc(item.id)}" title="この行を精算対象に戻す">↩ 復元</button>`
+          : `<button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="場所・摘要 → 内容・支払先・備考・種別を学習辞書に保存">💾 学習</button>
+             <button class="btn btn-danger btn-sm" data-exclude-row="${esc(item.id)}" title="この行を精算対象から除外する">🗑</button>`;
+
         return `
-          <tr data-item-id="${esc(item.id)}" data-index="${idx}">
-            <td class="drag-cell"><span class="drag-handle" title="ドラッグして並び替え">⋮⋮</span><strong>${no}</strong></td>
+          <tr data-item-id="${esc(item.id)}" data-index="${idx}" class="${isEx ? "row-excluded" : ""}">
+            <td class="drag-cell">${noCell}</td>
             <td>
               <div class="date-cell-wrap">
-                <input type="date" data-field="date" value="${esc(item.date)}" />
+                <input type="date" data-field="date" value="${esc(item.date)}" ${dis} />
                 <a class="btn-date-cal" data-cal-link href="${esc(buildGoogleCalendarDayUrl(item.date))}" target="_blank" rel="noopener" title="この日の Google カレンダーを開く">📅</a>
               </div>
               <div class="source-diff ${dateChanged ? "changed" : ""}" data-diff="date">${esc(dateNote)}</div>
             </td>
             <td>${confBadge}</td>
             <td>
-              <input type="text" list="category-datalist" data-field="category" value="${esc(item.category)}" placeholder="出張旅費 等" />
+              <input type="text" list="category-datalist" data-field="category" value="${esc(item.category)}" placeholder="出張旅費 等" ${dis} />
               ${catNote ? `<div class="source-diff">${esc(catNote)}</div>` : ""}
             </td>
             <td>
-              <input type="text" data-field="payee" value="${esc(item.payee)}" placeholder="支払先" />
+              <input type="text" data-field="payee" value="${esc(item.payee)}" placeholder="支払先" ${dis} />
               <div class="source-diff ${payeeChanged ? "changed" : ""}" data-diff="payee">${esc(payeeNote)}</div>
             </td>
             <td>
-              <select data-field="has_receipt">
+              <select data-field="has_receipt" ${dis}>
                 <option value="有" ${item.has_receipt === "有" ? "selected" : ""}>有</option>
                 <option value="無" ${item.has_receipt === "無" ? "selected" : ""}>無</option>
               </select>
             </td>
             <td>
-              <select data-field="receipt_type">
+              <select data-field="receipt_type" ${dis}>
                 <option value="electronic" ${item.receipt_type === "electronic" ? "selected" : ""}>電子画像</option>
                 <option value="paper" ${item.receipt_type === "paper" ? "selected" : ""}>紙</option>
                 <option value="none" ${item.receipt_type === "none" ? "selected" : ""}>不要</option>
               </select>
               ${creditNote ? `<div class="source-diff">${esc(creditNote)}</div>` : ""}
             </td>
-            <td><input type="number" data-field="amount" value="${Number(item.amount || 0)}" style="text-align:right;" /></td>
+            <td><input type="number" data-field="amount" value="${Number(item.amount || 0)}" style="text-align:right;" ${dis} /></td>
             <td>
-              <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" />
+              <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" ${dis} />
               <div class="source-diff ${remarksChanged ? "changed" : ""}" data-diff="remarks">${esc(remarksNote)}</div>
-              <div class="cal-chips" data-cal-chips>${renderCalChipsHTML(item.date)}</div>
+              ${isEx ? "" : `<div class="cal-chips" data-cal-chips>${renderCalChipsHTML(item.date)}</div>`}
             </td>
-            <td>
-              <button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="場所・摘要 → 内容・支払先・備考・種別を学習辞書に保存">💾 学習</button>
+            <td class="action-cell">
+              <div class="action-cell-inner">${actionButtons}</div>
             </td>
           </tr>
         `;
@@ -766,6 +800,17 @@
       const idx = Number(tr.dataset.index);
       const item = state.workingItems.find((w) => w.id === id);
       if (!item) return;
+
+      const restoreBtn = tr.querySelector("[data-restore-row]");
+      if (restoreBtn) {
+        restoreBtn.onclick = () => toggleItemExcluded(id, false);
+        return;
+      }
+
+      const excludeBtn = tr.querySelector("[data-exclude-row]");
+      if (excludeBtn) {
+        excludeBtn.onclick = () => toggleItemExcluded(id, true);
+      }
 
       // In-place updates (NO full re-render on change!) so Tab navigation never loses focus
       tr.querySelectorAll("[data-field]").forEach((input) => {
@@ -821,7 +866,7 @@
       }
       wireCalChipClicks(tr);
 
-      // Drag-and-drop reorder via handle only (so text selection inside inputs is never disrupted)
+      // Drag-and-drop reorder via handle only
       const handle = tr.querySelector(".drag-handle");
       if (handle) {
         handle.addEventListener("mousedown", () => {
@@ -903,7 +948,7 @@
       state.modifiedIds.delete(item.id);
       item.confidence = "learned";
       item.match_reason = "学習辞書（保存済）";
-      $("learned-count-pill").textContent = String(res.learned_count);
+      updateDictCountPill(res.rules);
       renderStep2();
       toast(`「${item.payee} → ${item.category}」を学習辞書に保存しました`, "success");
     } catch (err) {
@@ -912,7 +957,7 @@
   }
 
   async function learnAllModified() {
-    const targets = state.workingItems.filter((w) => state.modifiedIds.has(w.id));
+    const targets = getActiveItems().filter((w) => state.modifiedIds.has(w.id));
     if (!targets.length) {
       toast("変更された行はありません");
       return;
@@ -939,13 +984,14 @@
   function renderStep3Items() {
     const tbody = $("step3-items-tbody");
     const linkedMap = getLinkedNosMap();
+    const activeItems = getActiveItems();
 
-    if (!state.workingItems.length) {
+    if (!activeItems.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">明細がありません。Step 1〜2 を完了してください。</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = state.workingItems
+    tbody.innerHTML = activeItems
       .map((item, idx) => {
         const no = idx + 1;
         const checked = state.checkedItemNos.has(no);
@@ -997,7 +1043,7 @@
     tbody.querySelectorAll("[data-step3-type]").forEach((sel) => {
       sel.onchange = () => {
         const no = Number(sel.dataset.step3Type);
-        const item = state.workingItems[no - 1];
+        const item = getActiveItems()[no - 1];
         if (!item) return;
         item.receipt_type = sel.value;
         item.has_receipt = sel.value === "none" ? "無" : "有";
@@ -1022,19 +1068,7 @@
   async function refreshReceiptGalleries() {
     try {
       const res = await api("/api/receipts/list");
-      state.folderImages = res.folder_images || [];
       state.uploadedImages = res.uploaded_images || [];
-
-      const note = $("folder-status-note");
-      if (!res.screenshot_dir) {
-        note.textContent = "ローカル スクショフォルダが未設定です。";
-      } else if (!res.folder_exists) {
-        note.textContent = `設定フォルダが見つかりません: ${res.screenshot_dir}`;
-      } else {
-        note.textContent = `監視フォルダ: ${res.screenshot_dir}（${state.folderImages.length} 件）`;
-      }
-
-      renderGallery("folder-gallery", state.folderImages);
       renderGallery("upload-gallery", state.uploadedImages);
 
       const cloudNote = $("cloud-status-note");
@@ -1118,8 +1152,7 @@
 
     el.querySelectorAll("[data-select-img]").forEach((card) => {
       card.onclick = () => {
-        const all = [...state.folderImages, ...state.uploadedImages];
-        const found = all.find((x) => x.id === card.dataset.selectImg);
+        const found = state.uploadedImages.find((x) => x.id === card.dataset.selectImg);
         if (found) selectActiveImage(found);
       };
     });
@@ -1130,7 +1163,6 @@
     $("selected-image-bar").classList.remove("hidden");
     $("active-img-preview").src = img.url;
     $("active-img-name").textContent = img.filename;
-    renderGallery("folder-gallery", state.folderImages);
     renderGallery("upload-gallery", state.uploadedImages);
   }
 
@@ -1174,7 +1206,7 @@
   }
 
   function renderReceiptLinks() {
-    const paperNos = state.workingItems
+    const paperNos = getActiveItems()
       .map((i, idx) => (i.has_receipt === "有" && i.receipt_type === "paper" ? idx + 1 : null))
       .filter(Boolean);
     const paperCount = paperNos.length;
@@ -1355,7 +1387,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          items: state.workingItems,
+          items: getActiveItems(),
           receipt_links: state.receiptLinks,
         }),
       });
@@ -1430,7 +1462,8 @@
   // ---------- Step 5: Export ----------
   function renderStep5Summary() {
     updateFilenamePreview();
-    const total = state.workingItems.reduce((acc, i) => acc + Number(i.amount || 0), 0);
+    const active = getActiveItems();
+    const total = active.reduce((acc, i) => acc + Number(i.amount || 0), 0);
     const creator = ($("meta-creator").value || "川端").trim();
     const applicant = ($("meta-applicant").value || "冯熙").trim();
     const dept = ($("meta-department").value || "天山アルテック大阪事務所").trim();
@@ -1441,12 +1474,13 @@
       <div><span class="hint">ファイル作成者</span><div><strong>${esc(creator)}</strong></div></div>
       <div><span class="hint">シート内申請者 ([ 氏 名 ])</span><div><strong>${esc(applicant)}</strong></div></div>
       <div><span class="hint">所属 / 申請日</span><div><strong>${esc(dept)}</strong> / ${esc(appDate)}</div></div>
-      <div><span class="hint">明細件数 / 合計</span><div><strong>${state.workingItems.length} 件 / ${fmtYen(total)}</strong></div></div>
+      <div><span class="hint">明細件数 / 合計</span><div><strong>${active.length} 件 / ${fmtYen(total)}</strong></div></div>
     `;
   }
 
   async function exportExcel() {
-    if (!state.workingItems.length) {
+    const active = getActiveItems();
+    if (!active.length) {
       toast("出力する明細が 0 件です", "error");
       return;
     }
@@ -1458,15 +1492,13 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          items: state.workingItems,
+          items: active,
           receipt_links: state.receiptLinks,
           creator_name: $("meta-creator").value.trim(),
           applicant_name: $("meta-applicant").value.trim(),
           department: $("meta-department").value.trim(),
           application_date: $("meta-app-date").value,
           creation_date: $("export-creation-date").value,
-          template_path: $("export-template-path").value.trim(),
-          output_dir: $("export-output-dir").value.trim(),
           upload_to_onedrive: $("export-upload-onedrive").checked,
           onedrive_output_dir: $("export-od-dir").value.trim(),
         }),
@@ -1475,11 +1507,10 @@
       const box = $("export-result-box");
       box.classList.remove("hidden");
       const odInfo = res.onedrive_upload
-        ? `<p><strong>☁️ OneDrive アップロード先：</strong> <code>/${esc(res.onedrive_upload.path)}</code> ${res.onedrive_upload.web_url ? `<a href="${esc(res.onedrive_upload.web_url)}" target="_blank" rel="noopener">OneDrive で開く ↗</a>` : ""}</p>`
-        : "";
+        ? `<p><strong>☁️ OneDrive 保存先：</strong> <code>/${esc(res.onedrive_upload.path)}</code> ${res.onedrive_upload.web_url ? `<a href="${esc(res.onedrive_upload.web_url)}" target="_blank" rel="noopener">OneDrive で開く ↗</a>` : ""}</p>`
+        : `<p class="hint">※OneDrive 未サインインのため一時ファイルのみ生成しました。下のボタンからダウンロードできます。</p>`;
       box.innerHTML = `
         <h3 style="margin-top:0;color:#16a34a;">✅ 経費精算書 Excel を出力しました！</h3>
-        <p><strong>ローカル保存先：</strong> <code>${esc(res.output_path)}</code></p>
         ${odInfo}
         <p class="hint">使用書式：${esc(res.used_template)} / 明細 ${res.item_count} 件 / 合計 ${fmtYen(res.grand_total)}
           ${res.renamed_to_avoid_overwrite ? "（同名ファイルが存在したため上書き防止で連番を付与しました）" : ""}
@@ -1500,22 +1531,17 @@
     try {
       const meta = await api("/api/meta");
       state.config = meta.config;
-      state.pathStatus = meta.path_status;
       state.onedriveStatus = meta.onedrive_status || state.onedriveStatus;
       const c = meta.config;
       $("cfg-od-client-id").value = c.onedrive_client_id || "";
       $("cfg-od-tenant-id").value = c.onedrive_tenant_id || "common";
       $("cfg-od-ledger-path").value = c.onedrive_ledger_path || "";
+      $("cfg-ledger-sheet").value = c.ledger_sheet || "记账_日元";
+      $("cfg-debit-filter").value = c.default_debit_filter || "应收账款 天山アルテック";
       $("cfg-od-reports-dir").value = c.onedrive_reports_dir || "";
       $("cfg-od-screenshot-dir").value = c.onedrive_screenshot_dir || "";
       $("cfg-od-output-dir").value = c.onedrive_output_dir || "";
       $("cfg-gcal-ical-url").value = c.google_calendar_ical_url || "";
-      $("cfg-ledger-path").value = c.ledger_path || "";
-      $("cfg-ledger-sheet").value = c.ledger_sheet || "记账_日元";
-      $("cfg-debit-filter").value = c.default_debit_filter || "应收账款 天山アルテック";
-      $("cfg-reports-dir").value = c.reports_dir || "";
-      $("cfg-screenshot-dir").value = c.screenshot_dir || "";
-      $("cfg-output-dir").value = c.output_dir || "";
       $("cfg-creator-name").value = c.creator_name || "川端";
       $("cfg-applicant-name").value = c.applicant_name || "冯熙";
       $("cfg-department").value = c.department || "天山アルテック大阪事務所";
@@ -1524,28 +1550,9 @@
       $("cfg-gcal-url").value = c.google_calendar_url || "https://calendar.google.com/calendar/u/0/r";
       renderOneDriveAuthUI();
 
-      renderPathStatus("status-ledger-path", meta.path_status.ledger_path);
-      renderPathStatus("status-reports-dir", meta.path_status.reports_dir);
-      renderPathStatus("status-screenshot-dir", meta.path_status.screenshot_dir);
-      renderPathStatus("status-output-dir", meta.path_status.output_dir);
-
       $("settings-modal").classList.remove("hidden");
     } catch (err) {
       toast(err.message, "error");
-    }
-  }
-
-  function renderPathStatus(elId, info) {
-    const el = $(elId);
-    if (!info || !info.configured) {
-      el.textContent = "未設定";
-      el.className = "path-status";
-    } else if (info.exists) {
-      el.textContent = "✅ パス確認OK";
-      el.className = "path-status ok";
-    } else {
-      el.textContent = "⚠️ 指定パスが見つかりません（パスを確認してください）";
-      el.className = "path-status ng";
     }
   }
 
@@ -1555,12 +1562,14 @@
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ledger_path: $("cfg-ledger-path").value.trim(),
+          onedrive_client_id: $("cfg-od-client-id").value.trim(),
+          onedrive_tenant_id: $("cfg-od-tenant-id").value.trim() || "common",
+          onedrive_ledger_path: $("cfg-od-ledger-path").value.trim(),
           ledger_sheet: $("cfg-ledger-sheet").value.trim(),
           default_debit_filter: $("cfg-debit-filter").value.trim(),
-          reports_dir: $("cfg-reports-dir").value.trim(),
-          screenshot_dir: $("cfg-screenshot-dir").value.trim(),
-          output_dir: $("cfg-output-dir").value.trim(),
+          onedrive_reports_dir: $("cfg-od-reports-dir").value.trim(),
+          onedrive_screenshot_dir: $("cfg-od-screenshot-dir").value.trim(),
+          onedrive_output_dir: $("cfg-od-output-dir").value.trim(),
           creator_name: $("cfg-creator-name").value.trim(),
           applicant_name: $("cfg-applicant-name").value.trim(),
           department: $("cfg-department").value.trim(),
@@ -1568,18 +1577,10 @@
           web_excel_url: $("cfg-web-excel-url").value.trim(),
           google_calendar_url: $("cfg-gcal-url").value.trim(),
           google_calendar_ical_url: $("cfg-gcal-ical-url").value.trim(),
-          onedrive_client_id: $("cfg-od-client-id").value.trim(),
-          onedrive_tenant_id: $("cfg-od-tenant-id").value.trim() || "common",
-          onedrive_ledger_path: $("cfg-od-ledger-path").value.trim(),
-          onedrive_reports_dir: $("cfg-od-reports-dir").value.trim(),
-          onedrive_screenshot_dir: $("cfg-od-screenshot-dir").value.trim(),
-          onedrive_output_dir: $("cfg-od-output-dir").value.trim(),
         }),
       });
       state.config = res.config;
-      state.pathStatus = res.path_status;
-      const st = await api("/api/onedrive/status");
-      state.onedriveStatus = st;
+      state.onedriveStatus = res.onedrive_status || state.onedriveStatus;
       applyConfigToUI(res.config);
       renderOneDriveAuthUI();
       updateFilenamePreview();
@@ -1598,7 +1599,9 @@
       const rules = await api("/api/rules");
       state.rules = rules;
       const list = rules.learned_rules || [];
-      $("learned-count-pill").textContent = String(list.length);
+      const kwList = rules.keyword_rules || [];
+      updateDictCountPill(rules);
+
       const tbody = $("rules-tbody");
       tbody.innerHTML = list.length
         ? list
@@ -1616,14 +1619,39 @@
           `
             )
             .join("")
-        : `<tr><td colspan="7" class="empty-cell">まだ学習ルールはありません。Step 2 の「💾 学習」で登録できます。</td></tr>`;
+        : `<tr><td colspan="7" class="empty-cell">まだ個別学習パターンはありません。Step 2 の「💾 学習」で登録できます。</td></tr>`;
 
       tbody.querySelectorAll("[data-del-rule]").forEach((btn) => {
         btn.onclick = async () => {
           const res = await api(`/api/rules/learned/${btn.dataset.delRule}`, { method: "DELETE" });
           state.rules = res.rules;
           openRulesModal();
-          toast("学習ルールを削除しました");
+          toast("学習パターンを削除しました");
+        };
+      });
+
+      const kwTbody = $("kw-rules-tbody");
+      kwTbody.innerHTML = kwList.length
+        ? kwList
+            .map(
+              (kr) => `
+            <tr>
+              <td><span class="badge ${kr.origin === "初期" ? "badge-neutral" : "badge-success"}">${esc(kr.origin || "初期")}</span></td>
+              <td><strong>${esc(kr.category)}</strong></td>
+              <td>${esc((kr.keywords || []).join("、"))}</td>
+              <td><button class="btn btn-danger btn-sm" data-del-kw="${esc(kr.id)}">削除</button></td>
+            </tr>
+          `
+            )
+            .join("")
+        : `<tr><td colspan="4" class="empty-cell">キーワード辞書は空です。</td></tr>`;
+
+      kwTbody.querySelectorAll("[data-del-kw]").forEach((btn) => {
+        btn.onclick = async () => {
+          const res = await api(`/api/rules/keyword/${btn.dataset.delKw}`, { method: "DELETE" });
+          state.rules = res.rules;
+          openRulesModal();
+          toast("キーワード辞書から削除しました");
         };
       });
 
@@ -1655,8 +1683,7 @@
       btn.onclick = () => switchLedgerTab(btn.dataset.ledgerTab);
     });
     $("btn-check-prev").onclick = () => checkPreviousReports(false);
-    $("btn-load-ledger").onclick = () => loadLedger("local");
-    $("btn-load-ledger-od").onclick = () => loadLedger("onedrive");
+    $("btn-load-ledger-od").onclick = () => loadLedger();
     $("btn-browse-od-ledger").onclick = () => openOneDriveBrowser("od-ledger-path", "file");
 
     const ldz = $("ledger-dropzone");
@@ -1708,7 +1735,29 @@
     };
 
     // Step 2
+    $("toggle-show-excluded").onchange = () => renderStep2();
     $("btn-refresh-ical").onclick = () => loadCalendarEventsForWorkingItems(true);
+    $("btn-add-kw-rule").onclick = async () => {
+      const kws = $("new-kw-text")
+        .value.split(/[,、\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const cat = $("new-kw-category").value.trim();
+      if (!kws.length || !cat) {
+        toast("キーワードと内容（科目）を入力してください", "error");
+        return;
+      }
+      const res = await api("/api/rules/keyword", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keywords: kws, category: cat }),
+      });
+      state.rules = res.rules;
+      $("new-kw-text").value = "";
+      $("new-kw-category").value = "";
+      openRulesModal();
+      toast(`キーワード辞書に「${cat}」を追加しました`, "success");
+    };
     $("btn-sort-step2-date").onclick = () => {
       const sorted = [...state.workingItems].sort((a, b) =>
         (a.date || "").localeCompare(b.date || "")
@@ -1722,6 +1771,7 @@
       state.workingItems.push({
         id: `manual_${Date.now()}`,
         is_manual: true,
+        excluded: false,
         date: todayISO(),
         location: "",
         summary: "",
@@ -1749,7 +1799,7 @@
     document.querySelectorAll("[data-img-tab]").forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll("[data-img-tab]").forEach((b) => b.classList.remove("active"));
-        ["cloud", "folder", "upload"].forEach((t) => {
+        ["cloud", "upload"].forEach((t) => {
           const el = $(`tab-${t}`);
           if (el) el.classList.toggle("active", t === btn.dataset.imgTab);
         });

@@ -457,6 +457,8 @@ def export_expense_report(
     application_date: str | None = None,
     creation_date: str | None = None,
     template_path: str = "",
+    template_bytes: bytes | None = None,
+    template_label: str = "",
     screenshot_dir: str = "",
     output_dir: str = "",
 ) -> dict[str, Any]:
@@ -464,9 +466,12 @@ def export_expense_report(
     app_date = _parse_date(application_date) or date.today()
     create_date = _parse_date(creation_date) or date.today()
 
-    # Load template strictly from in-memory bytes if provided and exists
+    # Load template strictly from in-memory bytes if provided
     used_template = ""
-    if template_path and Path(template_path).is_file():
+    if template_bytes:
+        wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
+        used_template = template_label or "OneDrive 前回精算書テンプレート"
+    elif template_path and Path(template_path).is_file():
         tpl_bytes = Path(template_path).read_bytes()
         wb = openpyxl.load_workbook(io.BytesIO(tpl_bytes))
         used_template = str(Path(template_path))

@@ -79,7 +79,6 @@
 
         <div class="tabs" id="ledger-source-tabs">
           <button class="tab-btn active" data-ledger-tab="onedrive">☁️ OneDrive クラウド直接読込</button>
-          <button class="tab-btn" data-ledger-tab="local">📁 ローカル同期フォルダ</button>
           <button class="tab-btn" data-ledger-tab="upload">⬆️ Excel ドロップ（補助）</button>
         </div>
 
@@ -118,18 +117,7 @@
           </div>
         </div>
 
-        <!-- Source 2: Local Sync Folder -->
-        <div id="ledger-tab-local" class="tab-content">
-          <div class="form-row-inline">
-            <label class="field" style="flex: 1; min-width: 260px;">
-              <span>仕訳帳 Excel パス（ローカル同期ファイル）</span>
-              <input id="ledger-path" type="text" placeholder="C:\Users\Kaz\OneDrive\...\20230809 kaz 记账 人民币.xlsx" />
-            </label>
-            <button id="btn-load-ledger" class="btn btn-primary">📥 ローカルから読み込む</button>
-          </div>
-        </div>
-
-        <!-- Source 3: Drag & Drop Excel Upload (Auxiliary) -->
+        <!-- Source 2: Drag & Drop Excel Upload (Auxiliary) -->
         <div id="ledger-tab-upload" class="tab-content">
           <div id="ledger-dropzone" class="dropzone">
             <p><strong>ここに仕訳帳 Excel（.xlsx）をドラッグ＆ドロップ</strong>（またはクリックして選択）</p>
@@ -190,7 +178,11 @@
             <h2>科目・支払先・備考の確認と学習辞書への登録</h2>
             <p class="hint">左端の <code>⋮⋮</code> をドラッグして乗車順などに並び替えできます。日付横の 📅 からその日の Google カレンダーを開けます。</p>
           </div>
-          <div class="toolbar-inline">
+          <div class="toolbar-inline" style="align-items:center;">
+            <label class="toggle-excluded">
+              <input id="toggle-show-excluded" type="checkbox" checked />
+              <span>除外済を表示（<span id="excluded-count">0</span> 件）</span>
+            </label>
             <button id="btn-refresh-ical" class="btn btn-ghost btn-sm" title="Google カレンダー非公開 iCal から予定を再取得">🗓️ カレンダー予定取得</button>
             <button id="btn-sort-step2-date" class="btn btn-secondary btn-sm" title="乗車日などに変更した日付で昇順に並び替えます（同日内の順番は維持）">📅 日付順に並べ替え</button>
             <button id="btn-add-manual-row" class="btn btn-secondary btn-sm">＋ 明細を手動追加</button>
@@ -204,16 +196,16 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width: 58px;">No.</th>
+                <th style="width: 64px;">No.</th>
                 <th style="width: 146px;">日付</th>
                 <th style="width: 86px;">推定状態</th>
                 <th style="width: 145px;">内容（科目）</th>
-                <th style="width: 200px;">支払先</th>
-                <th style="width: 68px;">証票</th>
-                <th style="width: 112px;">領収書種別</th>
-                <th style="width: 100px;" class="num">金額</th>
-                <th style="width: 200px;">備考</th>
-                <th style="width: 78px;">学習</th>
+                <th style="width: 195px;">支払先</th>
+                <th style="width: 66px;">証票</th>
+                <th style="width: 110px;">領収書種別</th>
+                <th style="width: 98px;" class="num">金額</th>
+                <th style="width: 195px;">備考</th>
+                <th style="width: 142px;">操作</th>
               </tr>
             </thead>
             <tbody id="step2-tbody">
@@ -270,18 +262,12 @@
 
           <div class="tabs">
             <button class="tab-btn active" data-img-tab="cloud">☁️ OneDrive クラウド</button>
-            <button class="tab-btn" data-img-tab="folder">📁 ローカルフォルダ</button>
             <button class="tab-btn" data-img-tab="upload">⬆️ ドラッグ＆ドロップ / 貼付</button>
           </div>
 
           <div id="tab-cloud" class="tab-content active">
             <div id="cloud-status-note" class="hint-box"></div>
             <div id="cloud-gallery" class="gallery-grid"></div>
-          </div>
-
-          <div id="tab-folder" class="tab-content">
-            <div id="folder-status-note" class="hint-box"></div>
-            <div id="folder-gallery" class="gallery-grid"></div>
           </div>
 
           <div id="tab-upload" class="tab-content">
@@ -372,27 +358,25 @@
           <span class="hint">既存の精算書ファイルは上書きされません（同名がある場合は自動で連番を付与します）</span>
         </div>
 
-        <div class="form-grid-3">
+        <div class="form-grid-2">
           <label class="field">
             <span>ファイル作成日（ファイル名先頭 YYYYMMDD）</span>
             <input id="export-creation-date" type="date" />
           </label>
           <label class="field">
-            <span>ローカル出力先フォルダ（空欄時はアプリ内 output）</span>
-            <input id="export-output-dir" type="text" placeholder="C:\Users\Kaz\OneDrive\...\経費精算" />
-          </label>
-          <label class="field">
-            <span>テンプレート Excel（空欄時は前回精算書または内蔵書式）</span>
-            <input id="export-template-path" type="text" placeholder="任意（前回精算書を自動使用）" />
+            <span>OneDrive 保存先フォルダ</span>
+            <div class="input-with-btn">
+              <input id="export-od-dir" type="text" placeholder="例: Documents/経費精算" />
+              <button type="button" class="btn btn-secondary btn-sm" data-od-pick="export-od-dir" data-pick-type="folder">📂</button>
+            </div>
           </label>
         </div>
 
         <div class="form-row-inline" style="margin-top: 10px;">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-            <input id="export-upload-onedrive" type="checkbox" />
-            <span><strong>☁️ OneDrive クラウドにも自動アップロードする</strong>（既存ファイルは上書きせずリネーム）</span>
+            <input id="export-upload-onedrive" type="checkbox" checked />
+            <span><strong>☁️ OneDrive クラウドへ自動アップロードする</strong>（既存ファイルは上書きせずリネーム・ブラウザダウンロードも同時に可能）</span>
           </label>
-          <input id="export-od-dir" type="text" placeholder="OneDrive 保存フォルダ（例: Documents/経費精算）" style="max-width: 340px;" />
         </div>
 
         <div class="export-summary-box" id="export-summary-box"></div>
@@ -436,8 +420,21 @@
       <div class="modal-body">
         <p class="hint">設定はローカルの <code>config.json</code> に保存されます（Git 管理対象外なので GitHub には上がりません）。</p>
 
-        <h3 class="section-subhead">☁️ OneDrive クラウド直接接続（Microsoft Graph API）</h3>
+        <h3 class="section-subhead">☁️ OneDrive クラウド設定（Microsoft Graph API）</h3>
         <div id="cfg-od-status" class="info-banner" style="margin-bottom: 10px;"></div>
+
+        <details class="setup-tip">
+          <summary>💡 Microsoft Graph API / Azure Client ID の設定手順・キーワードを見る</summary>
+          <ol>
+            <li><strong>Azure Portal</strong>（<a href="https://portal.azure.com/" target="_blank" rel="noopener">portal.azure.com</a>）または <strong>Entra 管理センター</strong>（<a href="https://entra.microsoft.com/" target="_blank" rel="noopener">entra.microsoft.com</a>）へサインイン</li>
+            <li>検索欄で <code>アプリの登録</code>（App registrations）→ <strong>「＋ 新規登録」</strong></li>
+            <li>サポートされているアカウントの種類：<code>任意の Entra ID テナント + 個人用 Microsoft アカウント</code> を選択（リダイレクト URI は空欄）→ 登録</li>
+            <li>概要画面の <code>アプリケーション (クライアント) ID</code> をコピーして下の欄に貼り付け（テナント ID は <code>common</code> のまま）</li>
+            <li>左メニュー <code>管理 → 認証</code> → 下部の <code>パブリック クライアント フローを許可する</code> を <strong>「はい」</strong> にして保存</li>
+            <li>この画面で保存後、<strong>「🔑 Microsoft にサインイン」</strong> から 8 桁のコードを <code>microsoft.com/devicelogin</code> に入力</li>
+          </ol>
+        </details>
+
         <div class="form-stack">
           <div class="form-grid-2">
             <label class="field">
@@ -449,64 +446,12 @@
               <input id="cfg-od-tenant-id" type="text" value="common" />
             </label>
           </div>
-          <div class="form-grid-2">
-            <label class="field">
-              <span>OneDrive 仕訳帳パス</span>
-              <div class="input-with-btn">
-                <input id="cfg-od-ledger-path" type="text" placeholder="Documents/20230809 kaz 记账 人民币.xlsx" />
-                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-ledger-path" data-pick-type="file">📂</button>
-              </div>
-            </label>
-            <label class="field">
-              <span>OneDrive 過去精算書フォルダ</span>
-              <div class="input-with-btn">
-                <input id="cfg-od-reports-dir" type="text" placeholder="Documents/経費精算" />
-                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-reports-dir" data-pick-type="folder">📂</button>
-              </div>
-            </label>
-          </div>
-          <div class="form-grid-2">
-            <label class="field">
-              <span>OneDrive スクショフォルダ</span>
-              <div class="input-with-btn">
-                <input id="cfg-od-screenshot-dir" type="text" placeholder="Documents/領収書スクショ" />
-                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-screenshot-dir" data-pick-type="folder">📂</button>
-              </div>
-            </label>
-            <label class="field">
-              <span>OneDrive 出力先フォルダ</span>
-              <div class="input-with-btn">
-                <input id="cfg-od-output-dir" type="text" placeholder="Documents/経費精算" />
-                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-output-dir" data-pick-type="folder">📂</button>
-              </div>
-            </label>
-          </div>
-        </div>
-
-        <h3 class="section-subhead">📅 Google カレンダー ＆ Web Excel 連携</h3>
-        <div class="form-stack">
           <label class="field">
-            <span>Google カレンダー 非公開 iCal URL（.ics）— Step 2 の備考欄下に予定を自動表示</span>
-            <input id="cfg-gcal-ical-url" type="text" placeholder="https://calendar.google.com/calendar/ical/.../private-.../basic.ics" />
-          </label>
-          <div class="form-grid-2">
-            <label class="field">
-              <span>Web Excel 仕訳帳 URL（上部リンクボタン用）</span>
-              <input id="cfg-web-excel-url" type="text" placeholder="https://onedrive.live.com/edit.aspx?..." />
-            </label>
-            <label class="field">
-              <span>Google カレンダー URL（上部・日付リンク用）</span>
-              <input id="cfg-gcal-url" type="text" placeholder="https://calendar.google.com/calendar/u/0/r" />
-            </label>
-          </div>
-        </div>
-
-        <h3 class="section-subhead">📁 ローカルフォルダ設定 ＆ 基本情報</h3>
-        <div class="form-stack">
-          <label class="field">
-            <span>仕訳帳 Excel ファイルパス（ローカル同期フォルダ用・任意）</span>
-            <input id="cfg-ledger-path" type="text" />
-            <small id="status-ledger-path" class="path-status"></small>
+            <span>OneDrive 仕訳帳パス（読み取り専用）</span>
+            <div class="input-with-btn">
+              <input id="cfg-od-ledger-path" type="text" placeholder="Documents/20230809 kaz 记账 人民币.xlsx" />
+              <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-ledger-path" data-pick-type="file">📂 選択</button>
+            </div>
           </label>
           <div class="form-grid-2">
             <label class="field">
@@ -520,39 +465,75 @@
           </div>
           <div class="form-grid-3">
             <label class="field">
-              <span>ローカル 過去精算書フォルダ</span>
-              <input id="cfg-reports-dir" type="text" />
-              <small id="status-reports-dir" class="path-status"></small>
+              <span>過去精算書フォルダ（前回日付＆書式元）</span>
+              <div class="input-with-btn">
+                <input id="cfg-od-reports-dir" type="text" placeholder="Documents/経費精算" />
+                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-reports-dir" data-pick-type="folder">📂</button>
+              </div>
             </label>
             <label class="field">
-              <span>ローカル スクショフォルダ</span>
-              <input id="cfg-screenshot-dir" type="text" />
-              <small id="status-screenshot-dir" class="path-status"></small>
+              <span>領収書スクショフォルダ</span>
+              <div class="input-with-btn">
+                <input id="cfg-od-screenshot-dir" type="text" placeholder="Documents/領収書スクショ" />
+                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-screenshot-dir" data-pick-type="folder">📂</button>
+              </div>
             </label>
             <label class="field">
-              <span>ローカル 出力先フォルダ</span>
-              <input id="cfg-output-dir" type="text" />
-              <small id="status-output-dir" class="path-status"></small>
+              <span>精算書 出力先フォルダ</span>
+              <div class="input-with-btn">
+                <input id="cfg-od-output-dir" type="text" placeholder="Documents/経費精算" />
+                <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-output-dir" data-pick-type="folder">📂</button>
+              </div>
             </label>
           </div>
-          <div class="form-grid-4">
+        </div>
+
+        <h3 class="section-subhead">📅 Google カレンダー ＆ Web Excel 連携</h3>
+        <details class="setup-tip">
+          <summary>💡 Google カレンダー非公開 iCal URL（.ics）の取得手順・キーワードを見る</summary>
+          <ol>
+            <li>PC のブラウザで <a href="https://calendar.google.com/" target="_blank" rel="noopener">Google カレンダー</a> を開く</li>
+            <li>左メニュー「マイカレンダー」の対象カレンダー横の <code>︙</code> → <code>設定と共有</code></li>
+            <li>下へスクロールし <code>カレンダーの統合</code> セクションにある <code>iCal 形式の非公開 URL</code> をコピーして下の欄に貼り付け</li>
+            <li>※非公開 URL は他人に共有しないでください（このアプリではローカルの <code>config.json</code> のみに保存されます）</li>
+          </ol>
+        </details>
+
+        <div class="form-stack">
+          <label class="field">
+            <span>Google カレンダー 非公開 iCal URL（.ics）— Step 2 備考欄下に予定チップを自動表示</span>
+            <input id="cfg-gcal-ical-url" type="text" placeholder="https://calendar.google.com/calendar/ical/.../private-.../basic.ics" />
+          </label>
+          <div class="form-grid-2">
             <label class="field">
-              <span>ファイル作成者</span>
-              <input id="cfg-creator-name" type="text" />
+              <span>Web Excel 仕訳帳 URL（上部ボタン用・ブラウザで開いた URL を貼付）</span>
+              <input id="cfg-web-excel-url" type="text" placeholder="https://onedrive.live.com/edit.aspx?..." />
             </label>
             <label class="field">
-              <span>シート内申請者</span>
-              <input id="cfg-applicant-name" type="text" />
-            </label>
-            <label class="field">
-              <span>所属</span>
-              <input id="cfg-department" type="text" />
-            </label>
-            <label class="field">
-              <span>紙領収書宛名</span>
-              <input id="cfg-addressee" type="text" />
+              <span>Google カレンダー URL（上部・各行 📅 ボタン用）</span>
+              <input id="cfg-gcal-url" type="text" placeholder="https://calendar.google.com/calendar/u/0/r" />
             </label>
           </div>
+        </div>
+
+        <h3 class="section-subhead">👤 精算書 基本情報</h3>
+        <div class="form-grid-4">
+          <label class="field">
+            <span>ファイル作成者</span>
+            <input id="cfg-creator-name" type="text" />
+          </label>
+          <label class="field">
+            <span>シート内申請者（[ 氏 名 ]）</span>
+            <input id="cfg-applicant-name" type="text" />
+          </label>
+          <label class="field">
+            <span>所属（[ 所 属 ]）</span>
+            <input id="cfg-department" type="text" />
+          </label>
+          <label class="field">
+            <span>紙領収書宛名（チェック用）</span>
+            <input id="cfg-addressee" type="text" />
+          </label>
         </div>
       </div>
       <div class="modal-footer">
@@ -597,8 +578,10 @@
         <button class="btn-icon" data-close-modal="rules-modal">✕</button>
       </div>
       <div class="modal-body">
-        <p class="hint">Step 2 で学習保存した仕訳パターンです。次回仕訳帳を読み込むと自動で反映されます。</p>
-        <div class="table-wrap compact-scroll">
+        <p class="hint">Step 2 で学習したパターンと初期キーワード辞書をまとめて管理します（優先度：学習パターン ＞ キーワード辞書）。</p>
+
+        <h3 class="section-subhead">1. 場所・摘要の学習パターン</h3>
+        <div class="table-wrap compact-scroll" style="max-height: 220px;">
           <table class="data-table">
             <thead>
               <tr>
@@ -608,10 +591,30 @@
                 <th>支払先</th>
                 <th>備考</th>
                 <th>証憑種別</th>
-                <th style="width: 64px;">操作</th>
+                <th style="width: 68px;">操作</th>
               </tr>
             </thead>
             <tbody id="rules-tbody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="section-subhead">2. キーワード辞書（初期ルール含む）</h3>
+        <div class="form-row-inline" style="margin: 0 0 10px;">
+          <input id="new-kw-text" type="text" placeholder="キーワード（カンマ区切り 例: ヤマダ電機, コジマ）" style="flex: 2;" />
+          <input id="new-kw-category" type="text" list="category-datalist" placeholder="内容（科目）例: 実験用品" style="flex: 1;" />
+          <button id="btn-add-kw-rule" class="btn btn-primary btn-sm">＋ キーワード追加</button>
+        </div>
+        <div class="table-wrap compact-scroll" style="max-height: 220px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 68px;">区分</th>
+                <th style="width: 120px;">内容（科目）</th>
+                <th>キーワード一覧</th>
+                <th style="width: 68px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="kw-rules-tbody"></tbody>
           </table>
         </div>
       </div>

@@ -117,6 +117,33 @@ def delete_learned_rule(rule_id: str) -> dict[str, Any]:
     return save_rules(rules)
 
 
+def add_keyword_rule(keywords: list[str], category: str) -> dict[str, Any]:
+    rules = load_rules()
+    clean_kws = [k.strip() for k in keywords if k.strip()]
+    if not clean_kws or not category.strip():
+        return rules
+    kw_rules: list[dict[str, Any]] = list(rules.get("keyword_rules", []))
+    kw_rules.insert(
+        0,
+        {
+            "id": f"kw_{uuid.uuid4().hex[:8]}",
+            "origin": "追加",
+            "keywords": clean_kws,
+            "category": category.strip(),
+        },
+    )
+    rules["keyword_rules"] = kw_rules
+    return save_rules(rules)
+
+
+def delete_keyword_rule(rule_id: str) -> dict[str, Any]:
+    rules = load_rules()
+    rules["keyword_rules"] = [
+        r for r in rules.get("keyword_rules", []) if r.get("id") != rule_id
+    ]
+    return save_rules(rules)
+
+
 def _match_learned(
     location: str, summary: str, learned_rules: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -215,8 +242,8 @@ def estimate_expense_fields(
             for kw in rule.get("keywords", []):
                 if kw.lower() in combined_low:
                     category = rule.get("category", "")
-                    confidence = rule.get("confidence", "rule")
-                    match_reason = f"キーワード「{kw}」"
+                    confidence = "learned"
+                    match_reason = f"学習辞書（キーワード「{kw}」）"
                     break
             if category:
                 break
