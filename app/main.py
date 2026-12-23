@@ -41,6 +41,8 @@ class ConfigUpdate(BaseModel):
     applicant_name: str | None = None
     department: str | None = None
     receipt_addressee: str | None = None
+    web_excel_url: str | None = None
+    google_calendar_url: str | None = None
 
 
 class LedgerLoadRequest(BaseModel):

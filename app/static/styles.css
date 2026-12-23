@@ -416,6 +416,67 @@ input:focus, select:focus {
   color: #64748b;
 }
 
+.drag-cell {
+  white-space: nowrap;
+  user-select: none;
+}
+
+.drag-handle {
+  display: inline-block;
+  cursor: grab;
+  color: #94a3b8;
+  padding: 2px 4px 2px 0;
+  font-size: 14px;
+  vertical-align: middle;
+}
+
+.drag-handle:hover {
+  color: var(--primary);
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+tr.dragging {
+  opacity: 0.45;
+  background: var(--primary-soft);
+}
+
+tr.drag-over-top td {
+  border-top: 2px solid var(--primary);
+}
+
+tr.drag-over-bottom td {
+  border-bottom: 2px solid var(--primary);
+}
+
+.date-cell-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-date-cal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  text-decoration: none;
+  font-size: 12px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.btn-date-cal:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
 .empty-cell {
   text-align: center;
   color: var(--text-muted);

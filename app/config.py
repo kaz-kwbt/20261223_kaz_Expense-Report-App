@@ -23,6 +23,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "applicant_name": "冯熙",
     "department": "天山アルテック大阪事務所",
     "receipt_addressee": "天山アルテック株式会社",
+    "web_excel_url": "",
+    "google_calendar_url": "https://calendar.google.com/calendar/u/0/r",
 }
 
 

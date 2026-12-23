@@ -264,7 +264,9 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.2.0"
+    assert r_meta.json()["version"] == "0.3.0"
+    assert "web_excel_url" in r_meta.json()["config"]
+    assert "google_calendar_url" in r_meta.json()["config"]
 
     r_rules = client.get("/api/rules")
     assert r_rules.status_code == 200

@@ -20,6 +20,8 @@
       </div>
     </div>
     <div class="topbar-actions">
+      <button id="btn-open-web-excel" class="btn btn-secondary" title="設定した Web Excel 仕訳帳を開く">📗 Web Excel 仕訳帳</button>
+      <button id="btn-open-gcal" class="btn btn-secondary" title="Google カレンダーを開く">📅 Google カレンダー</button>
       <button id="btn-open-rules" class="btn btn-secondary">📚 学習辞書 <span id="learned-count-pill" class="pill">0</span></button>
       <button id="btn-open-settings" class="btn btn-secondary">⚙️ OneDrive・基本設定</button>
     </div>
@@ -157,9 +159,10 @@
         <div class="card-header">
           <div>
             <h2>科目・支払先・備考の確認と学習辞書への登録</h2>
-            <p class="hint">修正した内容はローカルの学習辞書（<code>data/rules.json</code>）に保存でき、翌月から自動で反映されます。</p>
+            <p class="hint">左端の <code>⋮⋮</code> をドラッグして乗車順などに並び替えできます。日付横の 📅 からその日の Google カレンダーを開けます。</p>
           </div>
           <div class="toolbar-inline">
+            <button id="btn-sort-step2-date" class="btn btn-secondary btn-sm" title="乗車日などに変更した日付で昇順に並び替えます（同日内の順番は維持）">📅 日付順に並べ替え</button>
             <button id="btn-add-manual-row" class="btn btn-secondary btn-sm">＋ 明細を手動追加</button>
             <button id="btn-learn-all-modified" class="btn btn-primary btn-sm">💾 変更行をまとめて学習保存</button>
           </div>
@@ -171,15 +174,15 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width: 40px;">No.</th>
-                <th style="width: 118px;">日付</th>
+                <th style="width: 58px;">No.</th>
+                <th style="width: 146px;">日付</th>
                 <th style="width: 86px;">推定状態</th>
                 <th style="width: 145px;">内容（科目）</th>
-                <th style="width: 205px;">支払先</th>
+                <th style="width: 200px;">支払先</th>
                 <th style="width: 68px;">証票</th>
                 <th style="width: 112px;">領収書種別</th>
-                <th style="width: 102px;" class="num">金額</th>
-                <th style="width: 205px;">備考</th>
+                <th style="width: 100px;" class="num">金額</th>
+                <th style="width: 200px;">備考</th>
                 <th style="width: 78px;">学習</th>
               </tr>
             </thead>
@@ -439,6 +442,14 @@
               <input id="cfg-addressee" type="text" />
             </label>
           </div>
+          <label class="field">
+            <span>Web Excel 仕訳帳 URL（クイックリンク用・任意）</span>
+            <input id="cfg-web-excel-url" type="text" placeholder="https://onedrive.live.com/edit.aspx?..." />
+          </label>
+          <label class="field">
+            <span>Google カレンダー URL（クイックリンク用）</span>
+            <input id="cfg-gcal-url" type="text" placeholder="https://calendar.google.com/calendar/u/0/r" />
+          </label>
         </div>
       </div>
       <div class="modal-footer">

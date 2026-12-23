@@ -86,12 +86,46 @@
     const selected = state.ledgerItems.filter((i) => i.selected);
     const merged = selected.map((item) => {
       const prev = existingById.get(item.id);
-      if (prev) return { ...prev, amount: item.amount, date: item.date };
-      return { ...item };
+      if (prev) return { ...prev, amount: item.amount };
+      return { ...item, source_date: item.date };
     });
     // Preserve any manually added rows
     const manual = state.workingItems.filter((w) => w.is_manual);
     state.workingItems = [...merged, ...manual];
+  }
+
+  function buildGoogleCalendarDayUrl(isoDate) {
+    const base = (state.config.google_calendar_url || "https://calendar.google.com/calendar/u/0/r").replace(/\/+$/, "");
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return base;
+    const [y, m, d] = isoDate.split("-").map((s) => Number(s));
+    if (base.includes("calendar.google.com")) {
+      const root = base.replace(/\/(day|week|month|agenda)(\/.*)?$/, "");
+      return `${root}/day/${y}/${m}/${d}`;
+    }
+    return base;
+  }
+
+  function reorderWorkingItems(newOrderItems) {
+    // Remap receiptLinks & checkedItemNos so Step 3 links follow rows seamlessly
+    const oldNoById = new Map(state.workingItems.map((it, idx) => [it.id, idx + 1]));
+    const newNoById = new Map(newOrderItems.map((it, idx) => [it.id, idx + 1]));
+    const oldToNew = new Map();
+    oldNoById.forEach((oldNo, id) => {
+      const newNo = newNoById.get(id);
+      if (newNo) oldToNew.set(oldNo, newNo);
+    });
+
+    state.workingItems = newOrderItems;
+    state.receiptLinks = state.receiptLinks.map((link) => ({
+      ...link,
+      item_nos: link.item_nos
+        .map((n) => oldToNew.get(n))
+        .filter(Boolean)
+        .sort((a, b) => a - b),
+    }));
+    state.checkedItemNos = new Set(
+      [...state.checkedItemNos].map((n) => oldToNew.get(n)).filter(Boolean)
+    );
   }
 
   // ---------- Filename Preview ----------
@@ -328,6 +362,8 @@
   }
 
   // ---------- Step 2: Category & Learning Dictionary ----------
+  let dragSrcIndex = null;
+
   function renderStep2() {
     if (state.workingItems.length === 0 && state.ledgerItems.some((i) => i.selected)) {
       syncWorkingItemsFromStep1();
@@ -361,15 +397,23 @@
           cn.remarks || (item.summary ? `元(摘要): ${item.summary}` : "");
         const creditNote =
           cn.receipt_type || (item.credit ? `元(贷方): ${item.credit}` : "");
+        const dateChanged = Boolean(item.source_date && item.date !== item.source_date);
+        const dateNote = dateChanged ? `元(仕訳日): ${item.source_date}` : "";
 
         const payeeChanged = Boolean(item.location && item.payee && item.payee !== item.location);
         const remarksChanged = Boolean(item.summary && item.remarks !== item.summary);
 
         const isMod = state.modifiedIds.has(item.id);
         return `
-          <tr data-item-id="${esc(item.id)}">
-            <td><strong>${no}</strong></td>
-            <td><input type="date" data-field="date" value="${esc(item.date)}" /></td>
+          <tr data-item-id="${esc(item.id)}" data-index="${idx}">
+            <td class="drag-cell"><span class="drag-handle" title="ドラッグして並び替え">⋮⋮</span><strong>${no}</strong></td>
+            <td>
+              <div class="date-cell-wrap">
+                <input type="date" data-field="date" value="${esc(item.date)}" />
+                <a class="btn-date-cal" data-cal-link href="${esc(buildGoogleCalendarDayUrl(item.date))}" target="_blank" rel="noopener" title="この日の Google カレンダーを開く">📅</a>
+              </div>
+              <div class="source-diff ${dateChanged ? "changed" : ""}" data-diff="date">${esc(dateNote)}</div>
+            </td>
             <td>${confBadge}</td>
             <td>
               <input type="text" list="category-datalist" data-field="category" value="${esc(item.category)}" placeholder="出張旅費 等" />
@@ -377,7 +421,7 @@
             </td>
             <td>
               <input type="text" data-field="payee" value="${esc(item.payee)}" placeholder="支払先" />
-              ${payeeNote ? `<div class="source-diff ${payeeChanged ? "changed" : ""}">${esc(payeeNote)}</div>` : ""}
+              <div class="source-diff ${payeeChanged ? "changed" : ""}" data-diff="payee">${esc(payeeNote)}</div>
             </td>
             <td>
               <select data-field="has_receipt">
@@ -396,7 +440,7 @@
             <td><input type="number" data-field="amount" value="${Number(item.amount || 0)}" style="text-align:right;" /></td>
             <td>
               <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" />
-              ${remarksNote ? `<div class="source-diff ${remarksChanged ? "changed" : ""}">${esc(remarksNote)}</div>` : ""}
+              <div class="source-diff ${remarksChanged ? "changed" : ""}" data-diff="remarks">${esc(remarksNote)}</div>
             </td>
             <td>
               <button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="場所・摘要 → 内容・支払先・備考・種別を学習辞書に保存">💾 学習</button>
@@ -408,20 +452,50 @@
 
     tbody.querySelectorAll("tr[data-item-id]").forEach((tr) => {
       const id = tr.dataset.itemId;
+      const idx = Number(tr.dataset.index);
       const item = state.workingItems.find((w) => w.id === id);
       if (!item) return;
 
+      // In-place updates (NO full re-render on change!) so Tab navigation never loses focus
       tr.querySelectorAll("[data-field]").forEach((input) => {
         input.onchange = () => {
           const field = input.dataset.field;
           item[field] = field === "amount" ? Number(input.value || 0) : input.value;
+
           if (field === "receipt_type") {
             item.has_receipt = item.receipt_type === "none" ? "無" : "有";
+            const hasSel = tr.querySelector('[data-field="has_receipt"]');
+            if (hasSel) hasSel.value = item.has_receipt;
           } else if (field === "has_receipt" && item.has_receipt === "無") {
             item.receipt_type = "none";
+            const typeSel = tr.querySelector('[data-field="receipt_type"]');
+            if (typeSel) typeSel.value = "none";
+          } else if (field === "date") {
+            const calLink = tr.querySelector("[data-cal-link]");
+            if (calLink) calLink.href = buildGoogleCalendarDayUrl(item.date);
+            const diffEl = tr.querySelector('[data-diff="date"]');
+            if (diffEl) {
+              const changed = Boolean(item.source_date && item.date !== item.source_date);
+              diffEl.textContent = changed ? `元(仕訳日): ${item.source_date}` : "";
+              diffEl.classList.toggle("changed", changed);
+            }
+          } else if (field === "payee") {
+            const diffEl = tr.querySelector('[data-diff="payee"]');
+            if (diffEl && item.location) {
+              const changed = item.payee !== item.location;
+              diffEl.textContent = changed
+                ? `位置「${item.location}」→「${item.payee}」`
+                : `元(位置): ${item.location}`;
+              diffEl.classList.toggle("changed", changed);
+            }
           }
+
           state.modifiedIds.add(id);
-          renderStep2();
+          const learnBtn = tr.querySelector("[data-learn-row]");
+          if (learnBtn) {
+            learnBtn.classList.remove("btn-ghost");
+            learnBtn.classList.add("btn-primary");
+          }
         };
       });
 
@@ -429,6 +503,62 @@
       if (learnBtn) {
         learnBtn.onclick = () => learnSingleItem(item);
       }
+
+      // Drag-and-drop reorder via handle only (so text selection inside inputs is never disrupted)
+      const handle = tr.querySelector(".drag-handle");
+      if (handle) {
+        handle.addEventListener("mousedown", () => {
+          tr.draggable = true;
+        });
+        handle.addEventListener("mouseup", () => {
+          tr.draggable = false;
+        });
+      }
+
+      tr.addEventListener("dragstart", (e) => {
+        dragSrcIndex = idx;
+        tr.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(idx));
+      });
+
+      tr.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (dragSrcIndex === null || dragSrcIndex === idx) return;
+        const rect = tr.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        tr.classList.toggle("drag-over-top", !after);
+        tr.classList.toggle("drag-over-bottom", after);
+      });
+
+      tr.addEventListener("dragleave", () => {
+        tr.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+
+      tr.addEventListener("drop", (e) => {
+        e.preventDefault();
+        tr.classList.remove("drag-over-top", "drag-over-bottom");
+        if (dragSrcIndex === null || dragSrcIndex === idx) return;
+
+        const rect = tr.getBoundingClientRect();
+        const insertAfter = e.clientY > rect.top + rect.height / 2;
+        const itemsCopy = [...state.workingItems];
+        const [moved] = itemsCopy.splice(dragSrcIndex, 1);
+        let targetIdx = idx;
+        if (dragSrcIndex < idx) targetIdx -= 1;
+        if (insertAfter) targetIdx += 1;
+        itemsCopy.splice(targetIdx, 0, moved);
+
+        reorderWorkingItems(itemsCopy);
+        dragSrcIndex = null;
+        renderStep2();
+      });
+
+      tr.addEventListener("dragend", () => {
+        tr.draggable = false;
+        tr.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+        dragSrcIndex = null;
+      });
     });
   }
 
@@ -1001,6 +1131,8 @@
       $("cfg-applicant-name").value = c.applicant_name || "冯熙";
       $("cfg-department").value = c.department || "天山アルテック大阪事務所";
       $("cfg-addressee").value = c.receipt_addressee || "天山アルテック株式会社";
+      $("cfg-web-excel-url").value = c.web_excel_url || "";
+      $("cfg-gcal-url").value = c.google_calendar_url || "https://calendar.google.com/calendar/u/0/r";
 
       renderPathStatus("status-ledger-path", meta.path_status.ledger_path);
       renderPathStatus("status-reports-dir", meta.path_status.reports_dir);
@@ -1043,6 +1175,8 @@
           applicant_name: $("cfg-applicant-name").value.trim(),
           department: $("cfg-department").value.trim(),
           receipt_addressee: $("cfg-addressee").value.trim(),
+          web_excel_url: $("cfg-web-excel-url").value.trim(),
+          google_calendar_url: $("cfg-gcal-url").value.trim(),
         }),
       });
       state.config = res.config;
@@ -1136,6 +1270,14 @@
     };
 
     // Step 2
+    $("btn-sort-step2-date").onclick = () => {
+      const sorted = [...state.workingItems].sort((a, b) =>
+        (a.date || "").localeCompare(b.date || "")
+      );
+      reorderWorkingItems(sorted);
+      renderStep2();
+      toast("日付昇順に並び替えました（同日内の順序は維持されています）", "success");
+    };
     $("btn-learn-all-modified").onclick = learnAllModified;
     $("btn-add-manual-row").onclick = () => {
       state.workingItems.push({
@@ -1226,7 +1368,20 @@
     $("btn-rerun-validate").onclick = runValidation;
     $("btn-export-excel").onclick = exportExcel;
 
-    // Modals
+    // Modals & Quick Links
+    $("btn-open-web-excel").onclick = () => {
+      const url = (state.config.web_excel_url || "").trim();
+      if (!url) {
+        toast("Web Excel 仕訳帳の URL が未設定です。「⚙️ OneDrive・基本設定」から登録してください");
+        openSettingsModal();
+        return;
+      }
+      window.open(url, "_blank", "noopener");
+    };
+    $("btn-open-gcal").onclick = () => {
+      const url = (state.config.google_calendar_url || "https://calendar.google.com/calendar/u/0/r").trim();
+      window.open(url, "_blank", "noopener");
+    };
     $("btn-open-settings").onclick = openSettingsModal;
     $("btn-save-settings").onclick = saveSettings;
     $("btn-open-rules").onclick = openRulesModal;
