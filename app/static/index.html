@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>経費精算書作成アプリ</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="app-logo">📊</div>
+      <div>
+        <div class="app-title-row">
+          <h1>経費精算書作成アプリ</h1>
+          <span id="version-badge" class="badge badge-version">v0.1.0</span>
+          <span class="badge badge-safe" title="元の仕訳帳Excelには一切書き込みません">🔒 仕訳帳は読み取り専用</span>
+        </div>
+        <p class="app-subtitle">OneDrive 仕訳帳（记账_日元）→ 経費精算書 Excel 自動作成ウィザード</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-open-rules" class="btn btn-secondary">📚 学習辞書 <span id="learned-count-pill" class="pill">0</span></button>
+      <button id="btn-open-settings" class="btn btn-secondary">⚙️ OneDrive・基本設定</button>
+    </div>
+  </header>
+
+  <nav class="stepper" id="stepper">
+    <button class="step-tab active" data-step="1"><span class="step-num">1</span><span class="step-label">仕訳帳取込</span></button>
+    <button class="step-tab" data-step="2"><span class="step-num">2</span><span class="step-label">科目・内容確認</span></button>
+    <button class="step-tab" data-step="3"><span class="step-num">3</span><span class="step-label">証憑紐づけ</span></button>
+    <button class="step-tab" data-step="4"><span class="step-num">4</span><span class="step-label">自動チェック</span></button>
+    <button class="step-tab" data-step="5"><span class="step-num">5</span><span class="step-label">Excel出力・送付</span></button>
+  </nav>
+
+  <main class="container">
+    <div id="toast-area" class="toast-area"></div>
+
+    <!-- ==================== STEP 1 ==================== -->
+    <section id="step-1" class="step-panel active">
+      <div class="card">
+        <div class="card-header">
+          <h2>1. 精算書メタ情報（作成者と申請者）</h2>
+          <span class="hint">出力ファイル名とシート内の `[ 氏 名 ]` を個別に確認・編集できます</span>
+        </div>
+        <div class="form-grid-4">
+          <label class="field">
+            <span>ファイル作成者（ファイル名に使用）</span>
+            <input id="meta-creator" type="text" placeholder="川端" />
+          </label>
+          <label class="field">
+            <span>シート内 申請者（[ 氏 名 ]）</span>
+            <input id="meta-applicant" type="text" placeholder="冯熙" />
+          </label>
+          <label class="field">
+            <span>所属（[ 所 属 ]）</span>
+            <input id="meta-department" type="text" placeholder="天山アルテック大阪事務所" />
+          </label>
+          <label class="field">
+            <span>申請日（[ 申請日 ]）</span>
+            <input id="meta-app-date" type="date" />
+          </label>
+        </div>
+        <div class="preview-bar">
+          <span>出力ファイル名プレビュー：</span>
+          <code id="filename-preview">yyyymmdd_川端_経費精算書.xlsx</code>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>2. 仕訳帳の読み込み（完全読み取り専用・メモリ内昇順ソート）</h2>
+          <button id="btn-check-prev" class="btn btn-ghost btn-sm">🔍 前回精算書から期間を自動検出</button>
+        </div>
+
+        <div id="prev-report-banner" class="info-banner hidden"></div>
+
+        <div class="form-grid-2">
+          <label class="field">
+            <span>仕訳帳 Excel パス（OneDrive ローカル同期ファイル）</span>
+            <input id="ledger-path" type="text" placeholder="C:\Users\Kaz\OneDrive\...\20230809 kaz 记账 人民币.xlsx" />
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>対象シート名</span>
+              <input id="ledger-sheet" type="text" value="记账_日元" />
+            </label>
+            <label class="field">
+              <span>抽出する借方（対象先）</span>
+              <input id="ledger-debit" type="text" list="debit-options" value="应收账款 天山アルテック" />
+              <datalist id="debit-options"></datalist>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row-inline">
+          <label class="field">
+            <span>開始日（任意）</span>
+            <input id="filter-start" type="date" />
+          </label>
+          <label class="field">
+            <span>終了日（任意）</span>
+            <input id="filter-end" type="date" />
+          </label>
+          <div class="field-action">
+            <button id="btn-load-ledger" class="btn btn-primary">📥 仕訳帳を読み込む</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="step1-results-card">
+        <div class="card-header">
+          <div>
+            <h2>3. 抽出された明細の確認・対象選択</h2>
+            <p class="hint">日付昇順に自動整列されています（元の仕訳帳 Excel の行順は変更されません）</p>
+          </div>
+          <div class="kpi-group">
+            <div class="kpi"><span class="kpi-label">選択件数</span><strong id="kpi-selected-count">0 件</strong></div>
+            <div class="kpi"><span class="kpi-label">選択合計</span><strong id="kpi-selected-total">¥0</strong></div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <button id="btn-select-all" class="btn btn-ghost btn-sm">すべて選択</button>
+          <button id="btn-deselect-flagged" class="btn btn-ghost btn-sm">0円・月末戻し・取消ペアを除外</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 44px;">対象</th>
+                <th style="width: 110px;">日付</th>
+                <th>位置（店名・駅名）</th>
+                <th>摘要（交通機関・内容）</th>
+                <th style="width: 130px;">支払方法（贷方）</th>
+                <th style="width: 110px;" class="num">金額</th>
+                <th style="width: 210px;">自動判定メモ</th>
+              </tr>
+            </thead>
+            <tbody id="step1-tbody">
+              <tr><td colspan="7" class="empty-cell">「仕訳帳を読み込む」を押して明細を抽出してください。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="step-footer">
+          <div></div>
+          <button class="btn btn-primary" data-goto="2">次へ：科目・内容を確認 →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 2 ==================== -->
+    <section id="step-2" class="step-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>科目・支払先・備考の確認と学習辞書への登録</h2>
+            <p class="hint">修正した内容はローカルの学習辞書（<code>data/rules.json</code>）に保存でき、翌月から自動で反映されます。</p>
+          </div>
+          <div class="toolbar-inline">
+            <button id="btn-add-manual-row" class="btn btn-secondary btn-sm">＋ 明細を手動追加</button>
+            <button id="btn-learn-all-modified" class="btn btn-primary btn-sm">💾 変更行をまとめて学習保存</button>
+          </div>
+        </div>
+
+        <div id="category-notes-bar" class="notes-bar"></div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 44px;">No.</th>
+                <th style="width: 122px;">日付</th>
+                <th style="width: 140px;">内容（科目）</th>
+                <th style="width: 185px;">支払先</th>
+                <th style="width: 72px;">証票</th>
+                <th style="width: 96px;">領収書種別</th>
+                <th style="width: 105px;" class="num">金額</th>
+                <th style="width: 185px;">備考</th>
+                <th style="width: 130px;">推定 / 学習</th>
+              </tr>
+            </thead>
+            <tbody id="step2-tbody">
+              <tr><td colspan="9" class="empty-cell">Step 1 で対象明細を選択してください。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <datalist id="category-datalist"></datalist>
+
+        <div class="step-footer">
+          <button class="btn btn-secondary" data-goto="1">← 戻る：仕訳帳取込</button>
+          <button class="btn btn-primary" data-goto="3">次へ：証憑（画像・紙）を紐づけ →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 3 ==================== -->
+    <section id="step-3" class="step-panel">
+      <div class="split-layout">
+        <!-- Left: Expense items to link -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>明細一覧（紐づけ対象を選択）</h2>
+              <p class="hint">ICOCA 履歴など 1 枚のスクショで複数行をカバーする場合は、複数チェックして右の画像に紐づけます。</p>
+            </div>
+            <button id="btn-clear-item-selection" class="btn btn-ghost btn-sm">チェック解除</button>
+          </div>
+          <div class="table-wrap compact-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 36px;">選択</th>
+                  <th style="width: 42px;">No.</th>
+                  <th style="width: 92px;">日付</th>
+                  <th>支払先 / 備考</th>
+                  <th style="width: 84px;" class="num">金額</th>
+                  <th style="width: 112px;">種別切替</th>
+                  <th style="width: 90px;">状態</th>
+                </tr>
+              </thead>
+              <tbody id="step3-items-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Right: OneDrive folder + Drag&Drop + Crop + Link -->
+        <div class="card">
+          <div class="card-header">
+            <h2>証憑画像（OneDrive フォルダ ＆ ドラッグ＆ドロップ両対応）</h2>
+            <button id="btn-refresh-images" class="btn btn-ghost btn-sm">🔄 再読込</button>
+          </div>
+
+          <div class="tabs">
+            <button class="tab-btn active" data-img-tab="folder">📁 OneDrive スクショフォルダ</button>
+            <button class="tab-btn" data-img-tab="upload">⬆️ ドラッグ＆ドロップ / 貼付</button>
+          </div>
+
+          <div id="tab-folder" class="tab-content active">
+            <div id="folder-status-note" class="hint-box"></div>
+            <div id="folder-gallery" class="gallery-grid"></div>
+          </div>
+
+          <div id="tab-upload" class="tab-content">
+            <div id="dropzone" class="dropzone">
+              <p><strong>ここに画像をドラッグ＆ドロップ</strong>（またはクリックして選択 / <code>Ctrl+V</code> でクリップボード貼付）</p>
+              <input id="file-input" type="file" accept="image/*" multiple hidden />
+            </div>
+            <div id="upload-gallery" class="gallery-grid"></div>
+          </div>
+
+          <div id="selected-image-bar" class="selected-image-panel hidden">
+            <div class="selected-image-preview">
+              <img id="active-img-preview" alt="選択中画像" />
+            </div>
+            <div class="selected-image-controls">
+              <div class="active-img-name" id="active-img-name"></div>
+              <div class="hint" id="checked-items-summary">左の表から紐づける明細にチェックを入れてください。</div>
+              <div class="btn-row">
+                <button id="btn-open-crop" class="btn btn-secondary btn-sm">✂️ トリミング</button>
+                <button id="btn-link-image" class="btn btn-primary btn-sm">🔗 選択中の明細に紐づける</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Sheet2 登録予定リスト（電子画像 ＆ 紙領収書）</h2>
+          <span id="sheet2-summary-badge" class="badge badge-info">0 件</span>
+        </div>
+        <div id="receipt-links-list" class="links-grid"></div>
+
+        <div class="step-footer">
+          <button class="btn btn-secondary" data-goto="2">← 戻る：科目・内容確認</button>
+          <button class="btn btn-primary" data-goto="4">次へ：自動チェックを実行 →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 4 ==================== -->
+    <section id="step-4" class="step-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>出力前 自動チェック（Sheet1 ↔ Sheet2 突合）</h2>
+          <button id="btn-rerun-validate" class="btn btn-ghost btn-sm">🔄 再チェック</button>
+        </div>
+
+        <div id="validation-banner" class="validation-banner"></div>
+
+        <div class="grid-2">
+          <div>
+            <h3>エラー（要修正）</h3>
+            <div id="validation-errors" class="check-list"></div>
+            <h3 style="margin-top: 16px;">確認事項（警告）</h3>
+            <div id="validation-warnings" class="check-list"></div>
+          </div>
+          <div>
+            <h3>科目別集計</h3>
+            <table class="data-table">
+              <thead>
+                <tr><th>内容（科目）</th><th class="num">件数</th><th class="num">金額</th></tr>
+              </thead>
+              <tbody id="summary-cat-tbody"></tbody>
+              <tfoot>
+                <tr><th>合計</th><th id="summary-total-count" class="num">0</th><th id="summary-total-amount" class="num">¥0</th></tr>
+              </tfoot>
+            </table>
+
+            <h3 style="margin-top: 16px;">紙の領収書 準備リスト</h3>
+            <div id="paper-addressee-reminder" class="info-banner"></div>
+            <div id="paper-items-list" class="paper-list"></div>
+          </div>
+        </div>
+
+        <div class="step-footer">
+          <button class="btn btn-secondary" data-goto="3">← 戻る：証憑紐づけ</button>
+          <button class="btn btn-primary" data-goto="5">次へ：Excel を出力する →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 5 ==================== -->
+    <section id="step-5" class="step-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>経費精算書 Excel の出力</h2>
+          <span class="hint">既存の精算書ファイルは上書きされません（同名がある場合は自動で連番を付与します）</span>
+        </div>
+
+        <div class="form-grid-3">
+          <label class="field">
+            <span>ファイル作成日（ファイル名先頭 YYYYMMDD）</span>
+            <input id="export-creation-date" type="date" />
+          </label>
+          <label class="field">
+            <span>出力先フォルダ（空欄時はアプリ内 output フォルダ）</span>
+            <input id="export-output-dir" type="text" placeholder="C:\Users\Kaz\OneDrive\...\経費精算" />
+          </label>
+          <label class="field">
+            <span>テンプレート Excel（空欄時は前回精算書または内蔵書式）</span>
+            <input id="export-template-path" type="text" placeholder="任意（前回精算書を自動使用）" />
+          </label>
+        </div>
+
+        <div class="export-summary-box" id="export-summary-box"></div>
+
+        <div class="export-action-row">
+          <button id="btn-export-excel" class="btn btn-primary btn-lg">📄 経費精算書 Excel を生成する</button>
+        </div>
+
+        <div id="export-result-box" class="result-box hidden"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>出力後〜送付チェックリスト（手順書より）</h2>
+        </div>
+        <ul class="checklist">
+          <li><label><input type="checkbox" /> 生成された Excel を開き、Sheet1（金額合計・日付・内容）と Sheet2（領収書画像）を目視確認する</label></li>
+          <li><label><input type="checkbox" /> 精算書を印刷する</label></li>
+          <li><label><input type="checkbox" /> 紙の領収書を台紙に貼付する（宛名：<strong id="checklist-addressee">天山アルテック株式会社</strong> を確認）</label></li>
+          <li><label><input type="checkbox" /> （必要に応じて）冯さんに内容確認を依頼する</label></li>
+          <li><label><input type="checkbox" /> 印刷物・紙領収書を边さんへ郵送する（モモちゃん・楚琪さんと同封）</label></li>
+          <li><label><input type="checkbox" /> 経費精算書 Excel ファイルを边さんへ送付する</label></li>
+        </ul>
+
+        <div class="step-footer">
+          <button class="btn btn-secondary" data-goto="4">← 戻る：自動チェック</button>
+          <button class="btn btn-ghost" data-goto="1">Step 1 へ戻る</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="settings-modal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>⚙️ OneDrive パス・基本設定</h2>
+        <button class="btn-icon" data-close-modal="settings-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">設定はローカルの <code>config.json</code> に保存されます（Git 管理対象外なので GitHub には上がりません）。</p>
+        <div class="form-stack">
+          <label class="field">
+            <span>仕訳帳 Excel ファイルパス（読み取り専用）</span>
+            <input id="cfg-ledger-path" type="text" />
+            <small id="status-ledger-path" class="path-status"></small>
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>仕訳帳シート名</span>
+              <input id="cfg-ledger-sheet" type="text" />
+            </label>
+            <label class="field">
+              <span>デフォルト借方フィルタ</span>
+              <input id="cfg-debit-filter" type="text" />
+            </label>
+          </div>
+          <label class="field">
+            <span>過去の経費精算書フォルダ（前回日付検出 ＆ テンプレート元）</span>
+            <input id="cfg-reports-dir" type="text" />
+            <small id="status-reports-dir" class="path-status"></small>
+          </label>
+          <label class="field">
+            <span>OneDrive 領収書スクショフォルダ（iPhone 自動同期先など）</span>
+            <input id="cfg-screenshot-dir" type="text" />
+            <small id="status-screenshot-dir" class="path-status"></small>
+          </label>
+          <label class="field">
+            <span>出力先フォルダ（空欄時は過去精算書フォルダ or アプリ内 output）</span>
+            <input id="cfg-output-dir" type="text" />
+            <small id="status-output-dir" class="path-status"></small>
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>デフォルト ファイル作成者（ファイル名）</span>
+              <input id="cfg-creator-name" type="text" />
+            </label>
+            <label class="field">
+              <span>デフォルト シート内 申請者（[ 氏 名 ]）</span>
+              <input id="cfg-applicant-name" type="text" />
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>デフォルト 所属</span>
+              <input id="cfg-department" type="text" />
+            </label>
+            <label class="field">
+              <span>紙領収書の宛名（チェック用）</span>
+              <input id="cfg-addressee" type="text" />
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="settings-modal">キャンセル</button>
+        <button id="btn-save-settings" class="btn btn-primary">保存する</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== RULES MODAL ==================== -->
+  <div id="rules-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="rules-modal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2>📚 学習辞書（ローカル保存: data/rules.json）</h2>
+        <button class="btn-icon" data-close-modal="rules-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Step 2 で学習保存した仕訳パターンです。次回仕訳帳を読み込むと自動で反映されます。</p>
+        <div class="table-wrap compact-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>仕訳帳 位置</th>
+                <th>仕訳帳 摘要</th>
+                <th>内容（科目）</th>
+                <th>支払先</th>
+                <th>備考</th>
+                <th>証憑種別</th>
+                <th style="width: 64px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="rules-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close-modal="rules-modal">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CROP MODAL ==================== -->
+  <div id="crop-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="crop-modal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2>✂️ 領収書画像のトリミング</h2>
+        <button class="btn-icon" data-close-modal="crop-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">画像上をドラッグして切り抜く範囲を指定してください（元のスクショファイルは変更されず、切り抜きコピーが作成されます）。</p>
+        <div class="crop-stage-wrap">
+          <canvas id="crop-canvas"></canvas>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-crop-reset" class="btn btn-ghost">選択リセット</button>
+        <button class="btn btn-secondary" data-close-modal="crop-modal">キャンセル</button>
+        <button id="btn-crop-apply" class="btn btn-primary">切り抜きコピーを作成</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

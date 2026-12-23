@@ -1,0 +1,226 @@
+from __future__ import annotations
+
+import hashlib
+import io
+from datetime import date, datetime
+from pathlib import Path
+
+import openpyxl
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app import rules as rules_mod
+from app.exporter import build_output_filename, export_expense_report
+from app.ledger import read_ledger
+from app.main import app
+from app.validator import validate_expense_report
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _create_mock_ledger(path: Path) -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "记账_日元"
+    headers = ["时间", "位置", "摘要", "借方", "贷方", "金额"]
+    for idx, h in enumerate(headers, start=2):
+        ws.cell(11, idx, h)
+
+    # Deliberately out-of-order rows + edge cases (0 yen, internal transfer, refund pair)
+    rows = [
+        (datetime(2026, 11, 10, 9, 0), "ビバホーム", "アルミブロック、ボルト", "应收账款 天山アルテック", "现金", 2480),
+        (datetime(2026, 11, 2, 8, 30), "西鉄柳川駅", "西鉄", "应收账款 天山アルテック", "ICOCA", 860),
+        (datetime(2026, 11, 5, 14, 0), "Trip.com", "福岡ホテル", "应收账款 天山アルテック", "信用卡 三井住友VISA", 12000),
+        (datetime(2026, 11, 6, 10, 0), "Trip.com", "福岡ホテル取消", "应收账款 天山アルテック", "信用卡 三井住友VISA", -12000),
+        (datetime(2026, 11, 30, 18, 0), "三井住友银行", "中国元日本円戻し", "应收账款 天山アルテック", "中国川端資本", 0),
+        (datetime(2026, 11, 4, 12, 0), "別会社テスト", "備品", "应收账款 智科環球", "现金", 500),
+    ]
+    for r_offset, row in enumerate(rows, start=12):
+        for c_offset, val in enumerate(row, start=2):
+            ws.cell(r_offset, c_offset, val)
+
+    wb.save(path)
+    wb.close()
+
+
+def test_ledger_readonly_sorting_and_edge_cases(tmp_path: Path) -> None:
+    ledger_file = tmp_path / "ledger.xlsx"
+    _create_mock_ledger(ledger_file)
+    before_hash = _sha256(ledger_file)
+
+    res = read_ledger(
+        ledger_path=str(ledger_file),
+        sheet_name="记账_日元",
+        debit_filter="应收账款 天山アルテック",
+    )
+
+    # File MUST remain byte-for-byte identical (strict read-only)
+    assert _sha256(ledger_file) == before_hash
+
+    items = res["items"]
+    assert len(items) == 5  # 智科環球 row excluded
+
+    # Strictly sorted ascending by date in memory
+    dates = [i["date"] for i in items]
+    assert dates == sorted(dates)
+    assert items[0]["location"] == "西鉄柳川駅"
+    assert items[0]["category"] == "出張旅費"
+    assert items[0]["payee"] == "西鉄"
+    assert items[0]["remarks"] == "西鉄柳川駅"
+    assert items[0]["receipt_type"] == "electronic"
+
+    # Refund pair detected
+    trip_items = [i for i in items if i["location"] == "Trip.com"]
+    assert len(trip_items) == 2
+    assert all("refund_pair" in i["flags"] for i in trip_items)
+    assert trip_items[0]["refund_pair_id"] == trip_items[1]["id"]
+
+    # 0-yen internal transfer auto-deselected
+    zero_row = [i for i in items if i["amount"] == 0][0]
+    assert zero_row["selected"] is False
+    assert "zero_amount" in zero_row["flags"]
+    assert "internal_transfer" in zero_row["flags"]
+
+
+def test_learning_dictionary_persistence(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(rules_mod, "USER_RULES_PATH", tmp_path / "rules.json")
+
+    rules_mod.learn_rule(
+        location="星乃珈琲店",
+        summary="打合せコーヒー",
+        category="会議費",
+        payee="星乃珈琲店",
+        remarks="顧客打合せ",
+        receipt_type="paper",
+    )
+    loaded = rules_mod.load_rules()
+    est = rules_mod.estimate_expense_fields(
+        location="星乃珈琲店",
+        summary="打合せコーヒー",
+        credit="现金",
+        amount=1100,
+        rules=loaded,
+    )
+    assert est["confidence"] == "learned"
+    assert est["category"] == "会議費"
+    assert est["payee"] == "星乃珈琲店"
+    assert est["remarks"] == "顧客打合せ"
+    assert est["receipt_type"] == "paper"
+
+
+def test_validation_detects_missing_and_duplicate() -> None:
+    items = [
+        {"date": "2026-11-02", "category": "出張旅費", "payee": "西鉄", "has_receipt": "有", "receipt_type": "electronic", "amount": 860},
+        {"date": "2026-11-03", "category": "出張旅費", "payee": "JR", "has_receipt": "有", "receipt_type": "electronic", "amount": 1200},
+        {"date": "2026-11-04", "category": "実験用品", "payee": "ビバホーム", "has_receipt": "有", "receipt_type": "paper", "amount": 2480},
+    ]
+    # No.1 duplicated, No.2 missing
+    bad = validate_expense_report(
+        items,
+        [
+            {"image_id": "upload::a.png", "item_nos": [1]},
+            {"image_id": "upload::b.png", "item_nos": [1]},
+        ],
+    )
+    assert bad["ok"] is False
+    codes = {e["code"] for e in bad["errors"]}
+    assert "sheet2_missing" in codes
+    assert "sheet2_duplicate" in codes
+
+    # Fixed: one image covers [1, 2], No.3 is paper
+    good = validate_expense_report(
+        items,
+        [{"image_id": "upload::a.png", "item_nos": [1, 2]}],
+    )
+    assert good["ok"] is True
+    assert good["grand_total"] == 4540
+    assert good["paper_receipt_count"] == 1
+
+
+def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) -> None:
+    # Create dummy screenshot in screenshot_dir
+    shot_dir = tmp_path / "shots"
+    shot_dir.mkdir()
+    img_path = shot_dir / "icoca.png"
+    Image.new("RGB", (600, 900), color=(40, 120, 200)).save(img_path)
+
+    # 30 items (> 26 default template slots) to test dynamic row insertion
+    items = [
+        {
+            "date": f"2026-11-{(i % 28) + 1:02d}",
+            "category": "出張旅費",
+            "payee": f"鉄道会社{i}",
+            "has_receipt": "有",
+            "receipt_type": "electronic" if i <= 2 else "paper",
+            "amount": 1000,
+            "remarks": f"駅{i}",
+        }
+        for i in range(1, 31)
+    ]
+
+    out_dir = tmp_path / "out"
+    res1 = export_expense_report(
+        items=items,
+        receipt_links=[{"image_id": "folder::icoca.png", "item_nos": [1, 2]}],
+        creator_name="川端",
+        applicant_name="冯熙",
+        department="天山アルテック大阪事務所",
+        application_date="2026-12-23",
+        creation_date="2026-12-23",
+        screenshot_dir=str(shot_dir),
+        output_dir=str(out_dir),
+    )
+
+    assert res1["filename"] == build_output_filename("川端", date(2026, 12, 23))
+    assert res1["filename"] == "20261223_川端_経費精算書.xlsx"
+    assert res1["renamed_to_avoid_overwrite"] is False
+
+    wb = openpyxl.load_workbook(res1["output_path"])
+    ws1 = wb["Sheet1"]
+    assert ws1["C3"].value == "冯熙"
+    assert ws1["C4"].value == "天山アルテック大阪事務所"
+    assert ws1["A8"].value == 1
+    assert ws1["A37"].value == 30
+    assert ws1["E38"].value == "合計"
+    assert ws1["F38"].value == "=SUM(F8:F37)"
+
+    ws2 = wb["Sheet2"]
+    assert ws2["A1"].value == "番号"
+    assert ws2["B1"].value == "領収書"
+    assert ws2["A2"].value == "1\n2"
+    assert len(ws2._images) == 1
+    assert ws2["A3"].value == 3
+    assert ws2["B3"].value == "紙"
+    wb.close()
+
+    # Second export on same day MUST NOT overwrite existing file
+    res2 = export_expense_report(
+        items=items[:2],
+        receipt_links=[{"image_id": "folder::icoca.png", "item_nos": [1, 2]}],
+        creator_name="川端",
+        applicant_name="冯熙",
+        department="天山アルテック大阪事務所",
+        application_date="2026-12-23",
+        creation_date="2026-12-23",
+        screenshot_dir=str(shot_dir),
+        output_dir=str(out_dir),
+    )
+    assert res2["filename"] == "20261223_川端_経費精算書_2.xlsx"
+    assert res2["renamed_to_avoid_overwrite"] is True
+
+
+def test_api_smoke() -> None:
+    client = TestClient(app)
+    r_index = client.get("/")
+    assert r_index.status_code == 200
+    assert "経費精算書作成アプリ" in r_index.text
+
+    r_meta = client.get("/api/meta")
+    assert r_meta.status_code == 200
+    assert r_meta.json()["version"] == "0.1.0"
+
+    r_rules = client.get("/api/rules")
+    assert r_rules.status_code == 200
+    assert "categories" in r_rules.json()

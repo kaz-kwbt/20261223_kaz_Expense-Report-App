@@ -1,0 +1,13 @@
+{
+  "ledger_path": "C:/Users/Kaz/OneDrive/path/to/20230809 kaz 记账 人民币.xlsx",
+  "ledger_sheet": "记账_日元",
+  "default_debit_filter": "应收账款 天山アルテック",
+  "reports_dir": "C:/Users/Kaz/OneDrive/path/to/経費精算",
+  "template_path": "",
+  "screenshot_dir": "C:/Users/Kaz/OneDrive/path/to/領収書スクショ",
+  "output_dir": "",
+  "creator_name": "川端",
+  "applicant_name": "冯熙",
+  "department": "天山アルテック大阪事務所",
+  "receipt_addressee": "天山アルテック株式会社"
+}

@@ -1,0 +1,37 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Personal / Local Configuration & Learned Data (NEVER commit personal paths or accounting data)
+config.json
+data/rules.json
+data/uploads/
+data/sessions/
+output/
+tmp/
+
+# Excel, PDF, and Receipt Images (Prevent accidental commit of financial data)
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.heic
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
