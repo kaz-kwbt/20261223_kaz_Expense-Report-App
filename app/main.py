@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.calendar_ics import fetch_calendar_events
-from app.config import DEFAULT_OUTPUT_DIR, load_config, save_config
+from app.config import DATA_DIR, DEFAULT_OUTPUT_DIR, load_config, save_config
 from app.exporter import export_expense_report
 from app.ledger import (
     extract_last_expense_date_from_bytes,
@@ -17,11 +19,12 @@ from app.ledger import (
 )
 from app import onedrive
 from app.receipts import (
+    find_cached_cloud_receipts,
     list_uploaded_receipts,
     resolve_receipt_path,
     save_cropped_image,
     save_data_url_image,
-    save_uploaded_image,
+    save_uploaded_receipt,
 )
 from app.rules import (
     add_keyword_rule,
@@ -73,6 +76,15 @@ class KeywordRuleRequest(BaseModel):
 class OneDriveImportImageRequest(BaseModel):
     remote_path: str
     filename: str = ""
+    modified_at: str = ""
+
+
+class DraftSaveRequest(BaseModel):
+    draft: dict[str, Any]
+
+
+SESSIONS_DIR = DATA_DIR / "sessions"
+DRAFT_PATH = SESSIONS_DIR / "latest_draft.json"
 
 
 class LearnRuleRequest(BaseModel):
@@ -341,35 +353,81 @@ def onedrive_screenshots_endpoint(remote_dir: str | None = Query(default=None)) 
     cfg = load_config()
     folder = (remote_dir if remote_dir is not None else cfg.get("onedrive_screenshot_dir", "")).strip()
     if not folder:
-        return {"configured": False, "folder": "", "images": []}
+        return {"configured": False, "folder": "", "folder_web_url": "", "images": []}
     try:
-        images = onedrive.list_cloud_screenshots(
+        res = onedrive.list_cloud_screenshots(
             cfg.get("onedrive_client_id", ""),
             cfg.get("onedrive_tenant_id", "common"),
             folder,
         )
-        return {"configured": True, "folder": folder, "images": images}
+        return {
+            "configured": True,
+            "folder": res["folder"],
+            "folder_web_url": res["folder_web_url"],
+            "images": res["images"],
+        }
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"OneDrive スクショ一覧の取得に失敗しました: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"OneDrive 証憑一覧の取得に失敗しました: {exc}") from exc
 
 
 @app.post("/api/onedrive/screenshots/import")
 def onedrive_import_screenshot_endpoint(req: OneDriveImportImageRequest) -> dict[str, Any]:
     cfg = load_config()
+    fname = req.filename or Path(req.remote_path).name
+    is_pdf = fname.lower().endswith(".pdf")
+    cache_key = f"{req.remote_path}::{req.modified_at}" if req.modified_at else ""
+
+    if cache_key:
+        cached = find_cached_cloud_receipts(cache_key, fname, is_pdf=is_pdf)
+        if cached:
+            return {**cached[0], "items": cached, "cached": True}
+
     try:
         raw = onedrive.download_file_bytes(
             cfg.get("onedrive_client_id", ""),
             cfg.get("onedrive_tenant_id", "common"),
             req.remote_path,
         )
-        fname = req.filename or Path(req.remote_path).name
-        return save_uploaded_image(fname, raw)
+        items = save_uploaded_receipt(fname, raw, cache_key=cache_key)
+        return {**items[0], "items": items, "cached": False}
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"OneDrive 画像の取り込みに失敗しました: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"OneDrive 証憑の取り込みに失敗しました: {exc}") from exc
+
+
+# ---------- Work-in-Progress Draft Save / Restore ----------
+@app.get("/api/draft")
+def get_draft_endpoint() -> dict[str, Any]:
+    if not DRAFT_PATH.exists():
+        return {"exists": False, "saved_at": "", "draft": None}
+    try:
+        payload = json.loads(DRAFT_PATH.read_text(encoding="utf-8"))
+        return {
+            "exists": True,
+            "saved_at": payload.get("saved_at", ""),
+            "draft": payload.get("draft"),
+        }
+    except Exception:
+        return {"exists": False, "saved_at": "", "draft": None}
+
+
+@app.put("/api/draft")
+def save_draft_endpoint(req: DraftSaveRequest) -> dict[str, Any]:
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    saved_at = datetime.now().isoformat(timespec="seconds")
+    payload = {"saved_at": saved_at, "draft": req.draft}
+    DRAFT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"saved": True, "saved_at": saved_at}
+
+
+@app.delete("/api/draft")
+def delete_draft_endpoint() -> dict[str, Any]:
+    if DRAFT_PATH.exists():
+        DRAFT_PATH.unlink()
+    return {"deleted": True}
 
 
 @app.get("/api/rules")
@@ -446,9 +504,10 @@ async def upload_receipt_endpoint(file: UploadFile = File(...)) -> dict[str, Any
     if not content:
         raise HTTPException(status_code=400, detail="空のファイルです")
     try:
-        return save_uploaded_image(file.filename or "receipt.png", content)
+        items = save_uploaded_receipt(file.filename or "receipt.png", content)
+        return {**items[0], "items": items}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"画像の保存に失敗しました: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"証憑ファイルの保存に失敗しました: {exc}") from exc
 
 
 @app.post("/api/receipts/paste")

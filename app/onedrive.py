@@ -14,7 +14,7 @@ from app.config import DATA_DIR
 TOKEN_CACHE_PATH = DATA_DIR / "msal_token_cache.json"
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 SCOPES = ["Files.ReadWrite", "User.Read"]
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+RECEIPT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".pdf"}
 
 _lock = threading.Lock()
 _pending_flow: dict[str, Any] = {
@@ -249,12 +249,27 @@ def download_file_bytes(client_id: str, tenant_id: str, remote_path: str) -> byt
     return resp.content
 
 
-def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> list[dict[str, Any]]:
+def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> dict[str, Any]:
     token = _require_token(client_id, tenant_id)
     clean_path = (folder_path or "").strip().strip("/")
     if not clean_path:
-        return []
+        return {"folder": "", "folder_web_url": "", "images": []}
     encoded = _encode_onedrive_path(clean_path)
+
+    # Fetch folder webUrl so user can open the OneDrive folder directly in Web OneDrive
+    folder_web_url = ""
+    try:
+        meta_resp = httpx.get(
+            f"{GRAPH_BASE}/me/drive/root:/{encoded}",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"$select": "id,name,webUrl"},
+            timeout=15.0,
+        )
+        if meta_resp.status_code == 200:
+            folder_web_url = meta_resp.json().get("webUrl", "")
+    except Exception:
+        pass
+
     url = f"{GRAPH_BASE}/me/drive/root:/{encoded}:/children"
     resp = httpx.get(
         url,
@@ -263,7 +278,7 @@ def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> 
         timeout=20.0,
     )
     if resp.status_code == 404:
-        return []
+        return {"folder": clean_path, "folder_web_url": folder_web_url, "images": []}
     resp.raise_for_status()
 
     results: list[dict[str, Any]] = []
@@ -271,7 +286,8 @@ def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> 
         if "folder" in item:
             continue
         name = item.get("name", "")
-        if Path(name).suffix.lower() not in IMAGE_EXTS:
+        ext = Path(name).suffix.lower()
+        if ext not in RECEIPT_EXTS:
             continue
         thumbs = item.get("thumbnails") or []
         thumb_url = ""
@@ -284,13 +300,18 @@ def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> 
                 "source": "onedrive",
                 "filename": name,
                 "remote_path": full_path,
+                "is_pdf": ext == ".pdf",
                 "size_bytes": item.get("size", 0),
                 "modified_at": item.get("lastModifiedDateTime", ""),
                 "thumbnail_url": thumb_url,
             }
         )
     results.sort(key=lambda r: r.get("modified_at", ""), reverse=True)
-    return results
+    return {
+        "folder": clean_path,
+        "folder_web_url": folder_web_url,
+        "images": results,
+    }
 
 
 def upload_file_bytes(

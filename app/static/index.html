@@ -20,10 +20,12 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <button id="btn-open-web-excel" class="btn btn-secondary" title="設定した Web Excel 仕訳帳を開く">📗 Web Excel 仕訳帳</button>
-      <button id="btn-open-gcal" class="btn btn-secondary" title="Google カレンダーを開く">📅 Google カレンダー</button>
+      <button id="btn-save-draft" class="btn btn-secondary" title="現在の作業状態を保存（自動保存も有効）">💾 途中保存 <span id="draft-status-pill" class="pill">未保存</span></button>
+      <button id="btn-reset-draft" class="btn btn-ghost btn-sm" title="保存済みの作業状態をクリアして最初からやり直す">🔄 リセット</button>
+      <button id="btn-open-web-excel" class="btn btn-secondary" title="設定した Web Excel 仕訳帳を開く">📗 Web Excel</button>
+      <button id="btn-open-gcal" class="btn btn-secondary" title="Google カレンダーを開く">📅 カレンダー</button>
       <button id="btn-open-rules" class="btn btn-secondary">📚 学習辞書 <span id="learned-count-pill" class="pill">0</span></button>
-      <button id="btn-open-settings" class="btn btn-secondary">⚙️ OneDrive・基本設定</button>
+      <button id="btn-open-settings" class="btn btn-secondary">⚙️ 設定</button>
     </div>
   </header>
 
@@ -176,7 +178,7 @@
         <div class="card-header">
           <div>
             <h2>科目・支払先・備考の確認と学習辞書への登録</h2>
-            <p class="hint">左端の <code>⋮⋮</code> をドラッグして乗車順などに並び替えできます。日付横の 📅 からその日の Google カレンダーを開けます。</p>
+            <p class="hint"><code>Alt + ↑ / ↓</code>（入力中でもOK）、左端の <code>▲ ▼</code> ボタン（Tab→Space連打可）、または <code>⋮⋮</code> ドラッグで並び替えできます。日付横の 📅 でカレンダーを開けます。</p>
           </div>
           <div class="toolbar-inline" style="align-items:center;">
             <label class="toggle-excluded">
@@ -196,7 +198,7 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width: 64px;">No.</th>
+                <th style="width: 96px;">No. / 順序</th>
                 <th style="width: 146px;">日付</th>
                 <th style="width: 86px;">推定状態</th>
                 <th style="width: 145px;">内容（科目）</th>
@@ -225,27 +227,27 @@
 
     <!-- ==================== STEP 3 ==================== -->
     <section id="step-3" class="step-panel">
-      <div class="split-layout">
+      <div class="split-layout step3-split">
         <!-- Left: Expense items to link -->
-        <div class="card">
+        <div class="card step3-left-card">
           <div class="card-header">
             <div>
-              <h2>明細一覧（紐づけ対象を選択）</h2>
-              <p class="hint">ICOCA 履歴など 1 枚のスクショで複数行をカバーする場合は、複数チェックして右の画像に紐づけます。</p>
+              <h2>明細一覧（右の証憑を見ながらチェック）</h2>
+              <p class="hint">複数行を1枚の証憑（ICOCA履歴等）にまとめる場合は複数チェックして右の「紐づける」を押します。</p>
             </div>
             <button id="btn-clear-item-selection" class="btn btn-ghost btn-sm">チェック解除</button>
           </div>
-          <div class="table-wrap compact-scroll">
+          <div class="table-wrap step3-items-scroll">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="width: 36px;">選択</th>
-                  <th style="width: 42px;">No.</th>
-                  <th style="width: 92px;">日付</th>
+                  <th style="width: 34px;">選択</th>
+                  <th style="width: 40px;">No.</th>
+                  <th style="width: 88px;">日付</th>
                   <th>支払先 / 備考</th>
-                  <th style="width: 84px;" class="num">金額</th>
-                  <th style="width: 112px;">種別切替</th>
-                  <th style="width: 90px;">状態</th>
+                  <th style="width: 80px;" class="num">金額</th>
+                  <th style="width: 104px;">種別切替</th>
+                  <th style="width: 88px;">状態</th>
                 </tr>
               </thead>
               <tbody id="step3-items-tbody"></tbody>
@@ -253,41 +255,64 @@
           </div>
         </div>
 
-        <!-- Right: OneDrive folder + Drag&Drop + Crop + Link -->
-        <div class="card">
+        <!-- Right: OneDrive 証憑フォルダ + Drag&Drop (Image & PDF) + Large Side-by-Side Viewer -->
+        <div class="card step3-right-card">
           <div class="card-header">
-            <h2>証憑画像（OneDrive フォルダ ＆ ドラッグ＆ドロップ両対応）</h2>
-            <button id="btn-refresh-images" class="btn btn-ghost btn-sm">🔄 再読込</button>
+            <h2>証憑（画像 ＆ PDF 対応）</h2>
+            <div class="toolbar-inline">
+              <button id="btn-open-od-receipt-folder" class="btn btn-secondary btn-sm" title="OneDrive の証憑フォルダを Web OneDrive で開く">🌐 OneDrive 証憑フォルダを開く</button>
+              <button id="btn-refresh-images" class="btn btn-ghost btn-sm">🔄 再読込</button>
+            </div>
           </div>
 
-          <div class="tabs">
-            <button class="tab-btn active" data-img-tab="cloud">☁️ OneDrive クラウド</button>
-            <button class="tab-btn" data-img-tab="upload">⬆️ ドラッグ＆ドロップ / 貼付</button>
+          <div class="tabs-row">
+            <div class="tabs" style="margin-bottom:0;border-bottom:none;padding-bottom:0;">
+              <button class="tab-btn active" data-img-tab="cloud">☁️ OneDrive 証憑フォルダ</button>
+              <button class="tab-btn" data-img-tab="upload">⬆️ ドラッグ＆ドロップ / 貼付</button>
+            </div>
+            <label class="toggle-excluded">
+              <input id="toggle-unlinked-only" type="checkbox" />
+              <span>未紐づけのみ</span>
+            </label>
           </div>
 
           <div id="tab-cloud" class="tab-content active">
             <div id="cloud-status-note" class="hint-box"></div>
-            <div id="cloud-gallery" class="gallery-grid"></div>
+            <div id="cloud-gallery" class="gallery-strip"></div>
           </div>
 
           <div id="tab-upload" class="tab-content">
-            <div id="dropzone" class="dropzone">
-              <p><strong>ここに画像をドラッグ＆ドロップ</strong>（またはクリックして選択 / <code>Ctrl+V</code> でクリップボード貼付）</p>
-              <input id="file-input" type="file" accept="image/*" multiple hidden />
+            <div id="dropzone" class="dropzone compact-dropzone">
+              <p><strong>画像 または PDF をドラッグ＆ドロップ</strong>（クリック選択 / <code>Ctrl+V</code> 貼付）</p>
+              <input id="file-input" type="file" accept="image/*,.pdf" multiple hidden />
             </div>
-            <div id="upload-gallery" class="gallery-grid"></div>
+            <div id="upload-gallery" class="gallery-strip"></div>
           </div>
 
-          <div id="selected-image-bar" class="selected-image-panel hidden">
-            <div class="selected-image-preview">
-              <img id="active-img-preview" alt="選択中画像" />
+          <!-- Large Side-by-Side Readable Receipt Viewer -->
+          <div id="selected-image-bar" class="large-viewer-panel">
+            <div class="viewer-toolbar">
+              <div class="viewer-title-wrap">
+                <span class="active-img-name" id="active-img-name">上のサムネイルをクリックして証憑を表示</span>
+                <div id="pdf-page-pills" class="pdf-page-pills"></div>
+              </div>
+              <div class="viewer-zoom-controls">
+                <button id="btn-zoom-out" class="btn btn-secondary btn-sm" title="縮小">－</button>
+                <button id="btn-zoom-reset" class="btn btn-ghost btn-sm" title="100%に戻す">100%</button>
+                <button id="btn-zoom-in" class="btn btn-secondary btn-sm" title="拡大">＋</button>
+              </div>
             </div>
-            <div class="selected-image-controls">
-              <div class="active-img-name" id="active-img-name"></div>
+            <div class="viewer-stage" id="viewer-stage">
+              <div id="viewer-placeholder" class="viewer-placeholder">
+                証憑を選択するとここに大きく表示されます。<br />左の明細と並べて金額・日付を確認しながらチェックできます。
+              </div>
+              <img id="active-img-preview" class="hidden" alt="選択中証憑" />
+            </div>
+            <div class="viewer-footer">
               <div class="hint" id="checked-items-summary">左の表から紐づける明細にチェックを入れてください。</div>
-              <div class="btn-row">
-                <button id="btn-open-crop" class="btn btn-secondary btn-sm">✂️ トリミング</button>
-                <button id="btn-link-image" class="btn btn-primary btn-sm">🔗 選択中の明細に紐づける</button>
+              <div class="btn-row" style="margin-top:0;">
+                <button id="btn-open-crop" class="btn btn-secondary btn-sm" disabled>✂️ トリミング</button>
+                <button id="btn-link-image" class="btn btn-primary btn-sm" disabled>🔗 選択中の明細に紐づける</button>
               </div>
             </div>
           </div>
@@ -472,9 +497,9 @@
               </div>
             </label>
             <label class="field">
-              <span>領収書スクショフォルダ</span>
+              <span>証憑フォルダ（スクショ・PDF）</span>
               <div class="input-with-btn">
-                <input id="cfg-od-screenshot-dir" type="text" placeholder="Documents/領収書スクショ" />
+                <input id="cfg-od-screenshot-dir" type="text" placeholder="Documents/証憑" />
                 <button type="button" class="btn btn-secondary btn-sm" data-od-pick="cfg-od-screenshot-dir" data-pick-type="folder">📂</button>
               </div>
             </label>

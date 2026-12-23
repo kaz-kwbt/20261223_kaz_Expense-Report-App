@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
 from app.config import UPLOADS_DIR
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+RECEIPT_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
+MAX_PDF_PAGES = 5
 
 
 def ensure_uploads_dir() -> Path:
@@ -104,33 +108,115 @@ def resolve_receipt_id(image_id: str, screenshot_dir: str) -> Path:
     return resolve_receipt_path(source, name, screenshot_dir)
 
 
-def save_uploaded_image(filename: str, content: bytes) -> dict[str, Any]:
-    """Validate, normalize EXIF orientation, and store an uploaded image in data/uploads/."""
+def _build_receipt_item(out_path: Path, display_name: str, width: int, height: int, is_pdf: bool = False, page: int = 1, total_pages: int = 1) -> dict[str, Any]:
+    return {
+        "id": f"upload::{out_path.name}",
+        "source": "upload",
+        "filename": display_name,
+        "stored_name": out_path.name,
+        "width": width,
+        "height": height,
+        "size_bytes": out_path.stat().st_size,
+        "is_pdf": is_pdf,
+        "page": page,
+        "total_pages": total_pages,
+        "url": f"/api/receipts/image?source=upload&name={out_path.name}",
+    }
+
+
+def find_cached_cloud_receipts(cache_key: str, display_name: str, is_pdf: bool = False) -> list[dict[str, Any]]:
+    """Return already-cached upload PNG(s) for a OneDrive file (keyed by remote_path + modified_at)."""
+    if not cache_key:
+        return []
+    ensure_uploads_dir()
+    digest = hashlib.sha1(cache_key.encode("utf-8")).hexdigest()[:14]
+    prefix = f"odcache_{digest}_"
+    matches = sorted(UPLOADS_DIR.glob(f"{prefix}*.png"))
+    if not matches:
+        return []
+
+    total = len(matches)
+    items: list[dict[str, Any]] = []
+    for idx, p in enumerate(matches, start=1):
+        try:
+            with Image.open(p) as im:
+                w, h = im.size
+        except Exception:
+            continue
+        label = f"{display_name} (p{idx}/{total})" if is_pdf and total > 1 else display_name
+        items.append(_build_receipt_item(p, label, w, h, is_pdf=is_pdf, page=idx, total_pages=total))
+    return items
+
+
+def save_uploaded_receipt(filename: str, content: bytes, cache_key: str = "") -> list[dict[str, Any]]:
+    """Save an uploaded image or PDF receipt (rendering PDF pages to crisp PNGs)."""
     ensure_uploads_dir()
     ext = Path(filename).suffix.lower()
-    if ext not in IMAGE_EXTENSIONS:
-        ext = ".png"
+    is_pdf = ext == ".pdf"
+
+    if cache_key:
+        cached = find_cached_cloud_receipts(cache_key, filename, is_pdf=is_pdf)
+        if cached:
+            return cached
+
+    stem = Path(filename).stem[:32]
+    safe_stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in stem) or "receipt"
+
+    if cache_key:
+        digest = hashlib.sha1(cache_key.encode("utf-8")).hexdigest()[:14]
+        base_prefix = f"odcache_{digest}"
+    else:
+        base_prefix = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}_{safe_stem}"
+
+    if is_pdf:
+        pdf = pdfium.PdfDocument(content)
+        try:
+            total_pages = min(len(pdf), MAX_PDF_PAGES)
+            if total_pages == 0:
+                raise ValueError("PDF にページが含まれていません")
+            results: list[dict[str, Any]] = []
+            for p_idx in range(total_pages):
+                page = pdf[p_idx]
+                bitmap = page.render(scale=2.0)
+                pil_img = bitmap.to_pil()
+                if pil_img.mode not in ("RGB", "RGBA"):
+                    pil_img = pil_img.convert("RGB")
+                out_name = f"{base_prefix}_p{p_idx + 1}.png"
+                out_path = UPLOADS_DIR / out_name
+                pil_img.save(out_path, format="PNG")
+                w, h = pil_img.size
+                label = f"{filename} (p{p_idx + 1}/{total_pages})" if total_pages > 1 else filename
+                results.append(
+                    _build_receipt_item(
+                        out_path,
+                        label,
+                        w,
+                        h,
+                        is_pdf=True,
+                        page=p_idx + 1,
+                        total_pages=total_pages,
+                    )
+                )
+            return results
+        finally:
+            pdf.close()
 
     with Image.open(io.BytesIO(content)) as img:
         img = ImageOps.exif_transpose(img)
         if img.mode not in ("RGB", "RGBA"):
             img = img.convert("RGB")
-        stem = Path(filename).stem[:32]
-        safe_stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in stem) or "receipt"
-        out_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}_{safe_stem}.png"
+        out_name = f"{base_prefix}_p1.png"
         out_path = UPLOADS_DIR / out_name
         img.save(out_path, format="PNG")
-        width, height = img.size
+        w, h = img.size
 
-    return {
-        "id": f"upload::{out_name}",
-        "source": "upload",
-        "filename": out_name,
-        "width": width,
-        "height": height,
-        "size_bytes": out_path.stat().st_size,
-        "url": f"/api/receipts/image?source=upload&name={out_name}",
-    }
+    return [_build_receipt_item(out_path, filename, w, h, is_pdf=False, page=1, total_pages=1)]
+
+
+def save_uploaded_image(filename: str, content: bytes) -> dict[str, Any]:
+    """Validate, normalize EXIF orientation, and store an uploaded image/PDF in data/uploads/."""
+    items = save_uploaded_receipt(filename, content)
+    return items[0]
 
 
 def save_cropped_image(

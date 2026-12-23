@@ -1,6 +1,6 @@
 [project]
 name = "expense-report-app"
-version = "0.5.0"
+version = "0.6.0"
 description = "OneDrive仕訳帳から毎月の経費精算書Excelを作成するローカルWebアプリ"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,7 @@ dependencies = [
     "msal>=1.31.0",
     "icalendar>=6.1.0",
     "recurring-ical-events>=3.3.0",
+    "pypdfium2>=4.30.0",
 ]
 
 [dependency-groups]

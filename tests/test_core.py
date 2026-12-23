@@ -9,6 +9,8 @@ import openpyxl
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app import main as main_mod
+from app import receipts as receipts_mod
 from app import rules as rules_mod
 from app.calendar_ics import parse_ics_events
 from app.exporter import build_output_filename, export_expense_report
@@ -265,7 +267,7 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.5.0"
+    assert r_meta.json()["version"] == "0.6.0"
     assert "ledger_path" not in r_meta.json()["config"]
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]
@@ -320,3 +322,51 @@ def test_ical_parser_jst_and_recurring() -> None:
     assert ("終日", "Fukuoka Trip") in times_nov2
     assert ("10:00", "Weekly Sync") in times_nov2
     assert ("10:00", "Weekly Sync") in [(e["time"], e["summary"]) for e in events["2026-11-09"]]
+
+
+def test_pdf_receipt_rendering_and_cache(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(receipts_mod, "UPLOADS_DIR", tmp_path / "uploads")
+    # Build a valid 2-page PDF in memory using Pillow
+    pdf_buf = io.BytesIO()
+    p1 = Image.new("RGB", (300, 400), color=(240, 240, 255))
+    p2 = Image.new("RGB", (300, 400), color=(255, 240, 240))
+    p1.save(pdf_buf, format="PDF", save_all=True, append_images=[p2])
+    pdf_bytes = pdf_buf.getvalue()
+
+    items = receipts_mod.save_uploaded_receipt("hotel_receipt.pdf", pdf_bytes, cache_key="od/hotel.pdf::2026-12-23")
+    assert len(items) == 2
+    assert items[0]["is_pdf"] is True
+    assert items[0]["page"] == 1
+    assert items[0]["total_pages"] == 2
+    assert items[1]["page"] == 2
+
+    # Second call with same cache_key hits local cache directly
+    cached = receipts_mod.find_cached_cloud_receipts("od/hotel.pdf::2026-12-23", "hotel_receipt.pdf", is_pdf=True)
+    assert len(cached) == 2
+    assert cached[0]["id"] == items[0]["id"]
+
+
+def test_draft_save_load_delete(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "SESSIONS_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(main_mod, "DRAFT_PATH", tmp_path / "sessions" / "latest_draft.json")
+    client = TestClient(app)
+
+    r0 = client.get("/api/draft")
+    assert r0.status_code == 200
+    assert r0.json()["exists"] is False
+
+    r_put = client.put(
+        "/api/draft",
+        json={"draft": {"currentStep": 3, "workingItems": [{"id": "row_1", "amount": 860}]}},
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["saved"] is True
+
+    r1 = client.get("/api/draft")
+    assert r1.status_code == 200
+    assert r1.json()["exists"] is True
+    assert r1.json()["draft"]["currentStep"] == 3
+
+    r_del = client.delete("/api/draft")
+    assert r_del.status_code == 200
+    assert client.get("/api/draft").json()["exists"] is False

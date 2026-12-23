@@ -1,24 +1,28 @@
 (() => {
   const state = {
-    version: "0.4.0",
+    version: "0.6.0",
     config: {},
-    pathStatus: {},
     onedriveStatus: { configured: false, signed_in: false },
     rules: { categories: [], learned_rules: [] },
     currentStep: 1,
     ledgerItems: [],        // All extracted rows from Step 1
-    workingItems: [],       // Selected rows (numbered 1..N) edited in Step 2-5
+    workingItems: [],       // All rows (active + excluded) in Step 2-5
     modifiedIds: new Set(), // Track edited rows in Step 2 for batch learning
     calendarEvents: {},     // { "YYYY-MM-DD": [{ time, summary, location }] }
     cloudImages: [],
-    folderImages: [],
+    cloudFolderWebUrl: "",
+    cloudImportedMap: {},   // { [remote_path]: { status: "loading"|"loaded"|"error", items: [...] } }
     uploadedImages: [],
     activeImage: null,
+    activeImagePages: [],   // All pages if active receipt is multi-page PDF
+    viewerZoom: 100,
     checkedItemNos: new Set(),
     receiptLinks: [],       // [{ id, image_id, image_url, filename, item_nos: [5, 7] }]
     lastValidation: null,
-    latestTemplatePath: "",
     odPollTimer: null,
+    draftSaveTimer: null,
+    draftRestoring: false,
+    preloadRunId: 0,
     odBrowserState: { currentPath: "", parentPath: "", targetInputId: "", pickType: "file" },
   };
 
@@ -100,6 +104,134 @@
     }
     if (step === 4) runValidation();
     if (step === 5) renderStep5Summary();
+    scheduleDraftSave();
+  }
+
+  // ---------- Work-in-Progress Draft Save / Auto-Restore ----------
+  function buildDraftPayload() {
+    return {
+      currentStep: state.currentStep,
+      meta: {
+        creator: $("meta-creator").value,
+        applicant: $("meta-applicant").value,
+        department: $("meta-department").value,
+        appDate: $("meta-app-date").value,
+        creationDate: $("export-creation-date").value,
+        odLedgerPath: $("od-ledger-path").value,
+        ledgerSheet: $("ledger-sheet").value,
+        ledgerDebit: $("ledger-debit").value,
+        filterStart: $("filter-start").value,
+        filterEnd: $("filter-end").value,
+        odOutputDir: $("export-od-dir").value,
+        uploadToOneDrive: $("export-upload-onedrive").checked,
+      },
+      ledgerItems: state.ledgerItems,
+      workingItems: state.workingItems,
+      modifiedIds: [...state.modifiedIds],
+      receiptLinks: state.receiptLinks,
+      calendarEvents: state.calendarEvents,
+    };
+  }
+
+  function updateDraftPill(savedAtISO) {
+    const pill = $("draft-status-pill");
+    if (!pill) return;
+    if (!savedAtISO) {
+      pill.textContent = "未保存";
+      return;
+    }
+    const hhmm = savedAtISO.includes("T") ? savedAtISO.split("T")[1].slice(0, 5) : savedAtISO;
+    pill.textContent = `済 ${hhmm}`;
+  }
+
+  function scheduleDraftSave() {
+    if (state.draftRestoring) return;
+    if (!state.ledgerItems.length && !state.workingItems.length) return;
+    if (state.draftSaveTimer) clearTimeout(state.draftSaveTimer);
+    state.draftSaveTimer = setTimeout(() => {
+      saveDraftNow(true);
+    }, 1200);
+  }
+
+  async function saveDraftNow(silent = false) {
+    try {
+      const res = await api("/api/draft", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ draft: buildDraftPayload() }),
+      });
+      updateDraftPill(res.saved_at);
+      if (!silent) toast("作業途中状態を保存しました", "success");
+    } catch (err) {
+      if (!silent) toast(`途中保存エラー: ${err.message}`, "error");
+    }
+  }
+
+  async function restoreDraftIfExists() {
+    try {
+      const res = await api("/api/draft");
+      if (!res.exists || !res.draft) return false;
+      const d = res.draft;
+      state.draftRestoring = true;
+
+      if (d.meta) {
+        if (d.meta.creator) $("meta-creator").value = d.meta.creator;
+        if (d.meta.applicant) $("meta-applicant").value = d.meta.applicant;
+        if (d.meta.department) $("meta-department").value = d.meta.department;
+        if (d.meta.appDate) $("meta-app-date").value = d.meta.appDate;
+        if (d.meta.creationDate) $("export-creation-date").value = d.meta.creationDate;
+        if (d.meta.odLedgerPath) $("od-ledger-path").value = d.meta.odLedgerPath;
+        if (d.meta.ledgerSheet) $("ledger-sheet").value = d.meta.ledgerSheet;
+        if (d.meta.ledgerDebit) $("ledger-debit").value = d.meta.ledgerDebit;
+        if (d.meta.filterStart) $("filter-start").value = d.meta.filterStart;
+        if (d.meta.filterEnd) $("filter-end").value = d.meta.filterEnd;
+        if (d.meta.odOutputDir) $("export-od-dir").value = d.meta.odOutputDir;
+        if (typeof d.meta.uploadToOneDrive === "boolean") {
+          $("export-upload-onedrive").checked = d.meta.uploadToOneDrive;
+        }
+      }
+
+      state.ledgerItems = Array.isArray(d.ledgerItems) ? d.ledgerItems : [];
+      state.workingItems = Array.isArray(d.workingItems) ? d.workingItems : [];
+      state.modifiedIds = new Set(Array.isArray(d.modifiedIds) ? d.modifiedIds : []);
+      state.receiptLinks = Array.isArray(d.receiptLinks) ? d.receiptLinks : [];
+      state.calendarEvents = d.calendarEvents && typeof d.calendarEvents === "object" ? d.calendarEvents : {};
+
+      updateFilenamePreview();
+      updateDraftPill(res.saved_at);
+      if (state.ledgerItems.length) renderStep1Table();
+
+      const targetStep = Number(d.currentStep || 1);
+      goToStep(targetStep);
+      state.draftRestoring = false;
+
+      const activeCnt = getActiveItems().length;
+      toast(`前回の作業途中状態を復元しました（Step ${targetStep}・明細 ${activeCnt} 件）`, "success");
+      return true;
+    } catch {
+      state.draftRestoring = false;
+      return false;
+    }
+  }
+
+  async function resetDraftSession() {
+    if (!confirm("保存されている作業途中状態をクリアして、最初からやり直しますか？\n（学習辞書や OneDrive 設定は消えません）")) {
+      return;
+    }
+    try {
+      await api("/api/draft", { method: "DELETE" });
+    } catch {}
+    state.ledgerItems = [];
+    state.workingItems = [];
+    state.modifiedIds.clear();
+    state.receiptLinks = [];
+    state.checkedItemNos.clear();
+    state.activeImage = null;
+    state.activeImagePages = [];
+    updateDraftPill("");
+    renderStep1Table();
+    goToStep(1);
+    toast("作業状態をリセットしました");
   }
 
   function syncWorkingItemsFromStep1() {
@@ -193,7 +325,8 @@
       renderCategoryHelpers();
       updateFilenamePreview();
 
-      if (state.onedriveStatus.signed_in && meta.config.onedrive_reports_dir) {
+      const restored = await restoreDraftIfExists();
+      if (!restored && state.onedriveStatus.signed_in && meta.config.onedrive_reports_dir) {
         checkPreviousReports(true);
       }
     } catch (err) {
@@ -469,6 +602,7 @@
     });
 
     renderStep1Table();
+    scheduleDraftSave();
     toast(`${data.total_extracted} 件を昇順で読み込みました（元ファイル未変更）`, "success");
   }
 
@@ -686,7 +820,43 @@
     if (ledgerMatch) ledgerMatch.selected = !excludedFlag;
     reorderWorkingItems(nextItems);
     renderStep2();
+    scheduleDraftSave();
     toast(excludedFlag ? "明細を除外しました（いつでも「↩ 復元」で戻せます）" : "明細を復元しました", "success");
+  }
+
+  function moveWorkingItem(idx, delta, focusFieldOrAttr = null) {
+    // Move active item to the previous/next active slot (skipping hidden excluded rows smoothly)
+    const showExcluded = $("toggle-show-excluded") ? $("toggle-show-excluded").checked : true;
+    let targetIdx = idx + delta;
+    while (
+      targetIdx >= 0 &&
+      targetIdx < state.workingItems.length &&
+      !showExcluded &&
+      state.workingItems[targetIdx].excluded
+    ) {
+      targetIdx += delta;
+    }
+    if (targetIdx < 0 || targetIdx >= state.workingItems.length) return;
+
+    const itemId = state.workingItems[idx].id;
+    const copy = [...state.workingItems];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, moved);
+    reorderWorkingItems(copy);
+    renderStep2();
+    scheduleDraftSave();
+
+    // Restore keyboard focus right back to the moved row's same control (enables rapid Alt+↑/↓ or Space mashing!)
+    if (focusFieldOrAttr) {
+      const movedRow = document.querySelector(`#step2-tbody tr[data-item-id="${CSS.escape(itemId)}"]`);
+      if (movedRow) {
+        const el = movedRow.querySelector(focusFieldOrAttr);
+        if (el) {
+          el.focus();
+          el.scrollIntoView({ block: "nearest" });
+        }
+      }
+    }
   }
 
   function renderStep2() {
@@ -709,12 +879,18 @@
     }
 
     let activeSeq = 0;
+    const totalVisible = visibleEntries.length;
     tbody.innerHTML = visibleEntries
-      .map(({ item, idx }) => {
+      .map(({ item, idx }, vPos) => {
         const isEx = Boolean(item.excluded);
         const noCell = isEx
           ? `<span class="badge badge-neutral">除外済</span>`
-          : `<span class="drag-handle" title="ドラッグして並び替え">⋮⋮</span><strong>${++activeSeq}</strong>`;
+          : `<span class="drag-handle" title="ドラッグして並び替え">⋮⋮</span>
+             <span class="row-move-btns">
+               <button type="button" class="btn-move" data-move-up title="1つ上へ移動（Alt+↑ / Space連打）" ${vPos === 0 ? "disabled" : ""}>▲</button>
+               <button type="button" class="btn-move" data-move-down title="1つ下へ移動（Alt+↓ / Space連打）" ${vPos === totalVisible - 1 ? "disabled" : ""}>▼</button>
+             </span>
+             <strong>${++activeSeq}</strong>`;
 
         const confBadge =
           item.confidence === "learned" || item.confidence === "rule"
@@ -812,6 +988,29 @@
         excludeBtn.onclick = () => toggleItemExcluded(id, true);
       }
 
+      // Keyboard & click Up/Down buttons
+      const upBtn = tr.querySelector("[data-move-up]");
+      if (upBtn) {
+        upBtn.onclick = () => moveWorkingItem(idx, -1, "[data-move-up]");
+      }
+      const downBtn = tr.querySelector("[data-move-down]");
+      if (downBtn) {
+        downBtn.onclick = () => moveWorkingItem(idx, 1, "[data-move-down]");
+      }
+
+      // Alt + ArrowUp / ArrowDown from ANY input inside the row moves the row while keeping focus!
+      tr.querySelectorAll("[data-field]").forEach((input) => {
+        input.addEventListener("keydown", (e) => {
+          if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault();
+            const field = input.dataset.field;
+            // Persist current unsaved input value before moving
+            item[field] = field === "amount" ? Number(input.value || 0) : input.value;
+            moveWorkingItem(idx, e.key === "ArrowUp" ? -1 : 1, `[data-field="${field}"]`);
+          }
+        });
+      });
+
       // In-place updates (NO full re-render on change!) so Tab navigation never loses focus
       tr.querySelectorAll("[data-field]").forEach((input) => {
         input.onchange = () => {
@@ -857,6 +1056,7 @@
             learnBtn.classList.remove("btn-ghost");
             learnBtn.classList.add("btn-primary");
           }
+          scheduleDraftSave();
         };
       });
 
@@ -914,6 +1114,7 @@
         reorderWorkingItems(itemsCopy);
         dragSrcIndex = null;
         renderStep2();
+        scheduleDraftSave();
       });
 
       tr.addEventListener("dragend", () => {
@@ -1065,6 +1266,17 @@
       : "左の表から紐づける明細にチェックを入れてください。";
   }
 
+  function getLinkedNosForImageIds(imageIds) {
+    const idSet = new Set(imageIds.filter(Boolean));
+    const nos = new Set();
+    state.receiptLinks.forEach((link) => {
+      if (idSet.has(link.image_id)) {
+        link.item_nos.forEach((n) => nos.add(n));
+      }
+    });
+    return [...nos].sort((a, b) => a - b);
+  }
+
   async function refreshReceiptGalleries() {
     try {
       const res = await api("/api/receipts/list");
@@ -1074,17 +1286,20 @@
       const cloudNote = $("cloud-status-note");
       const cloudGal = $("cloud-gallery");
       if (!state.onedriveStatus?.signed_in) {
-        cloudNote.textContent = "OneDrive にサインインするとクラウド上のスクショ一覧が表示されます。";
+        state.cloudFolderWebUrl = "";
+        cloudNote.textContent = "OneDrive にサインインすると証憑フォルダの画像・PDF が自動で読み込まれます。";
         cloudGal.innerHTML = "";
       } else if (!state.config.onedrive_screenshot_dir) {
-        cloudNote.textContent = "「⚙️ 設定」で OneDrive スクショフォルダを指定してください。";
+        state.cloudFolderWebUrl = "";
+        cloudNote.textContent = "「⚙️ 設定」で OneDrive 証憑フォルダを指定してください。";
         cloudGal.innerHTML = "";
       } else {
         try {
           const cres = await api("/api/onedrive/screenshots");
           state.cloudImages = cres.images || [];
-          cloudNote.textContent = `OneDrive: /${cres.folder}（${state.cloudImages.length} 件・クリックで取込）`;
+          state.cloudFolderWebUrl = cres.folder_web_url || "";
           renderCloudGallery(state.cloudImages);
+          preloadCloudReceipts(state.cloudImages, cres.folder);
         } catch (cerr) {
           cloudNote.textContent = cerr.message;
         }
@@ -1094,38 +1309,150 @@
     }
   }
 
-  function renderCloudGallery(images) {
-    const el = $("cloud-gallery");
-    if (!images.length) {
-      el.innerHTML = `<div class="hint" style="grid-column:1/-1;padding:12px;">クラウドフォルダに画像がありません</div>`;
+  async function preloadCloudReceipts(images, folderName) {
+    const runId = ++state.preloadRunId;
+    const total = images.length;
+    const cloudNote = $("cloud-status-note");
+    if (!total) {
+      cloudNote.textContent = `OneDrive: /${folderName}（0 件）`;
       return;
     }
-    el.innerHTML = images
-      .map(
-        (img) => `
-        <div class="thumb-card" data-import-cloud="${esc(img.remote_path)}" data-import-name="${esc(img.filename)}">
-          ${img.thumbnail_url ? `<img src="${esc(img.thumbnail_url)}" alt="${esc(img.filename)}" loading="lazy" />` : `<div style="height:92px;display:flex;align-items:center;justify-content:center;background:#f1f5f9;">🖼️</div>`}
-          <div class="thumb-name" title="${esc(img.filename)}">${esc(img.filename)}</div>
-        </div>
-      `
-      )
-      .join("");
 
-    el.querySelectorAll("[data-import-cloud]").forEach((card) => {
-      card.onclick = async () => {
+    // Initialize unloaded entries as loading
+    images.forEach((img) => {
+      if (!state.cloudImportedMap[img.remote_path]) {
+        state.cloudImportedMap[img.remote_path] = { status: "loading", items: [] };
+      }
+    });
+    renderCloudGallery(images);
+
+    let doneCount = images.filter(
+      (img) => state.cloudImportedMap[img.remote_path]?.status === "loaded"
+    ).length;
+
+    const updateProgressNote = () => {
+      if (runId !== state.preloadRunId) return;
+      if (doneCount >= total) {
+        cloudNote.textContent = `OneDrive: /${folderName}（${total} 件すべて読込済・クリックで拡大表示）`;
+      } else {
+        cloudNote.textContent = `OneDrive: /${folderName}（自動読込中 ${doneCount} / ${total} 件... 完了した証憑から明るくなります）`;
+      }
+    };
+    updateProgressNote();
+
+    const queue = images.filter(
+      (img) => state.cloudImportedMap[img.remote_path]?.status !== "loaded"
+    );
+
+    const worker = async () => {
+      while (queue.length > 0 && runId === state.preloadRunId) {
+        const img = queue.shift();
+        if (!img) break;
         try {
-          toast(`OneDrive から取得中: ${card.dataset.importName}...`);
           const imported = await api("/api/onedrive/screenshots/import", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              remote_path: card.dataset.importCloud,
-              filename: card.dataset.importName,
+              remote_path: img.remote_path,
+              filename: img.filename,
+              modified_at: img.modified_at || "",
             }),
           });
-          await refreshReceiptGalleries();
-          selectActiveImage(imported);
-          toast(`取り込み完了: ${card.dataset.importName}`, "success");
+          const pages = Array.isArray(imported.items) && imported.items.length ? imported.items : [imported];
+          state.cloudImportedMap[img.remote_path] = { status: "loaded", items: pages };
+        } catch {
+          state.cloudImportedMap[img.remote_path] = { status: "error", items: [] };
+        }
+        doneCount += 1;
+        if (runId === state.preloadRunId) {
+          updateProgressNote();
+          renderCloudGallery(state.cloudImages);
+        }
+      }
+    };
+
+    // Concurrent queue (3 parallel requests) keeps UI snappy without overloading network
+    const concurrency = Math.min(3, queue.length);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  }
+
+  function renderCloudGallery(images) {
+    const el = $("cloud-gallery");
+    if (!images.length) {
+      el.innerHTML = `<div class="hint" style="padding:12px;">証憑フォルダに画像・PDF がありません</div>`;
+      return;
+    }
+
+    const unlinkedOnly = $("toggle-unlinked-only")?.checked || false;
+    const visible = images.filter((img) => {
+      if (!unlinkedOnly) return true;
+      const entry = state.cloudImportedMap[img.remote_path];
+      const linkedNos = getLinkedNosForImageIds((entry?.items || []).map((x) => x.id));
+      return linkedNos.length === 0;
+    });
+
+    if (!visible.length) {
+      el.innerHTML = `<div class="hint" style="padding:12px;">未紐づけの証憑はありません 🎉</div>`;
+      return;
+    }
+
+    el.innerHTML = visible
+      .map((img) => {
+        const entry = state.cloudImportedMap[img.remote_path];
+        const status = entry?.status || "loading";
+        const pages = entry?.items || [];
+        const firstPage = pages[0];
+        const linkedNos = getLinkedNosForImageIds(pages.map((p) => p.id));
+        const isSelected = pages.some((p) => p.id === state.activeImage?.id);
+        const previewSrc = firstPage?.url || img.thumbnail_url || "";
+
+        const classes = [
+          "thumb-card",
+          status === "loaded" ? "thumb-loaded" : "thumb-loading",
+          linkedNos.length ? "thumb-linked" : "",
+          isSelected ? "selected" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const topLeftBadge = linkedNos.length
+          ? `<span class="mini-tag mini-tag-linked">✓ No.${linkedNos.join(",")}</span>`
+          : status === "loading"
+          ? `<span class="mini-tag mini-tag-loading">読込中</span>`
+          : "";
+        const topRightBadge = img.is_pdf ? `<span class="mini-tag mini-tag-pdf">PDF</span>` : "";
+
+        return `
+          <div class="${classes}" data-cloud-path="${esc(img.remote_path)}" data-cloud-name="${esc(img.filename)}" data-cloud-mtime="${esc(img.modified_at || "")}">
+            <div class="thumb-badge-top"><span>${topLeftBadge}</span><span>${topRightBadge}</span></div>
+            ${previewSrc ? `<img src="${esc(previewSrc)}" alt="${esc(img.filename)}" />` : `<div style="height:92px;display:flex;align-items:center;justify-content:center;background:#e2e8f0;font-size:24px;">${img.is_pdf ? "📄" : "🖼️"}</div>`}
+            <div class="thumb-name" title="${esc(img.filename)}">${esc(img.filename)}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    el.querySelectorAll("[data-cloud-path]").forEach((card) => {
+      card.onclick = async () => {
+        const remotePath = card.dataset.cloudPath;
+        const fname = card.dataset.cloudName;
+        const mtime = card.dataset.cloudMtime;
+        const existing = state.cloudImportedMap[remotePath];
+        if (existing?.status === "loaded" && existing.items.length) {
+          selectActiveImage(existing.items[0], existing.items);
+          return;
+        }
+        try {
+          toast(`証憑を読み込み中: ${fname}...`);
+          const imported = await api("/api/onedrive/screenshots/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ remote_path: remotePath, filename: fname, modified_at: mtime }),
+          });
+          const pages = Array.isArray(imported.items) && imported.items.length ? imported.items : [imported];
+          state.cloudImportedMap[remotePath] = { status: "loaded", items: pages };
+          renderCloudGallery(state.cloudImages);
+          selectActiveImage(pages[0], pages);
         } catch (err) {
           toast(err.message, "error");
         }
@@ -1136,46 +1463,115 @@
   function renderGallery(containerId, images) {
     const el = $(containerId);
     if (!images.length) {
-      el.innerHTML = `<div class="hint" style="grid-column:1/-1;padding:12px;">画像がありません</div>`;
+      el.innerHTML = `<div class="hint" style="padding:12px;">アップロードされた証憑はありません</div>`;
       return;
     }
-    el.innerHTML = images
-      .map(
-        (img) => `
-        <div class="thumb-card ${state.activeImage?.id === img.id ? "selected" : ""}" data-select-img="${esc(img.id)}">
-          <img src="${esc(img.url)}" alt="${esc(img.filename)}" loading="lazy" />
-          <div class="thumb-name" title="${esc(img.filename)}">${esc(img.filename)}</div>
-        </div>
-      `
-      )
+
+    const unlinkedOnly = $("toggle-unlinked-only")?.checked || false;
+    const visible = images.filter((img) => {
+      if (!unlinkedOnly) return true;
+      return getLinkedNosForImageIds([img.id]).length === 0;
+    });
+
+    if (!visible.length) {
+      el.innerHTML = `<div class="hint" style="padding:12px;">未紐づけの証憑はありません 🎉</div>`;
+      return;
+    }
+
+    el.innerHTML = visible
+      .map((img) => {
+        const linkedNos = getLinkedNosForImageIds([img.id]);
+        const isSelected = state.activeImage?.id === img.id;
+        const classes = [
+          "thumb-card thumb-loaded",
+          linkedNos.length ? "thumb-linked" : "",
+          isSelected ? "selected" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const linkedBadge = linkedNos.length
+          ? `<span class="mini-tag mini-tag-linked">✓ No.${linkedNos.join(",")}</span>`
+          : "";
+        return `
+          <div class="${classes}" data-select-img="${esc(img.id)}">
+            <div class="thumb-badge-top"><span>${linkedBadge}</span><span></span></div>
+            <img src="${esc(img.url)}" alt="${esc(img.filename)}" loading="lazy" />
+            <div class="thumb-name" title="${esc(img.filename)}">${esc(img.filename)}</div>
+          </div>
+        `;
+      })
       .join("");
 
     el.querySelectorAll("[data-select-img]").forEach((card) => {
       card.onclick = () => {
         const found = state.uploadedImages.find((x) => x.id === card.dataset.selectImg);
-        if (found) selectActiveImage(found);
+        if (found) selectActiveImage(found, [found]);
       };
     });
   }
 
-  function selectActiveImage(img) {
+  function applyViewerZoom() {
+    const imgEl = $("active-img-preview");
+    if (!imgEl) return;
+    imgEl.style.width = `${state.viewerZoom}%`;
+    imgEl.style.maxWidth = state.viewerZoom > 100 ? "none" : "100%";
+    $("btn-zoom-reset").textContent = `${state.viewerZoom}%`;
+  }
+
+  function selectActiveImage(img, pages = null) {
     state.activeImage = img;
-    $("selected-image-bar").classList.remove("hidden");
-    $("active-img-preview").src = img.url;
+    if (pages && Array.isArray(pages)) {
+      state.activeImagePages = pages;
+    } else if (!state.activeImagePages.some((p) => p.id === img.id)) {
+      state.activeImagePages = [img];
+    }
+    state.viewerZoom = 100;
+
+    const preview = $("active-img-preview");
+    const placeholder = $("viewer-placeholder");
+    preview.src = img.url;
+    preview.classList.remove("hidden");
+    placeholder.classList.add("hidden");
     $("active-img-name").textContent = img.filename;
+    $("btn-open-crop").disabled = false;
+    $("btn-link-image").disabled = false;
+    applyViewerZoom();
+
+    // Render multi-page PDF switcher pills if applicable
+    const pillsWrap = $("pdf-page-pills");
+    if (state.activeImagePages.length > 1) {
+      pillsWrap.innerHTML = state.activeImagePages
+        .map(
+          (p, i) =>
+            `<button type="button" class="btn ${p.id === img.id ? "btn-primary" : "btn-secondary"} btn-sm" data-pdf-page="${i}">p${i + 1}</button>`
+        )
+        .join("");
+      pillsWrap.querySelectorAll("[data-pdf-page]").forEach((btn) => {
+        btn.onclick = () => {
+          const target = state.activeImagePages[Number(btn.dataset.pdfPage)];
+          if (target) selectActiveImage(target, state.activeImagePages);
+        };
+      });
+    } else {
+      pillsWrap.innerHTML = "";
+    }
+
+    renderCloudGallery(state.cloudImages);
     renderGallery("upload-gallery", state.uploadedImages);
   }
 
   async function uploadFiles(fileList) {
     for (const file of fileList) {
-      if (!file.type.startsWith("image/")) continue;
+      const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+      if (!file.type.startsWith("image/") && !isPdf) continue;
       const fd = new FormData();
       fd.append("file", file);
       try {
         const uploaded = await api("/api/receipts/upload", { method: "POST", body: fd });
+        const pages = Array.isArray(uploaded.items) && uploaded.items.length ? uploaded.items : [uploaded];
         await refreshReceiptGalleries();
-        selectActiveImage(uploaded);
-        toast(`画像をアップロードしました: ${file.name}`, "success");
+        selectActiveImage(pages[0], pages);
+        toast(`証憑を取り込みました: ${file.name}${pages.length > 1 ? `（${pages.length} ページ）` : ""}`, "success");
       } catch (err) {
         toast(err.message, "error");
       }
@@ -1184,7 +1580,7 @@
 
   function linkActiveImage() {
     if (!state.activeImage) {
-      toast("紐づける画像を選択してください", "error");
+      toast("紐づける証憑を選択してください", "error");
       return;
     }
     const nos = [...state.checkedItemNos].sort((a, b) => a - b);
@@ -1202,7 +1598,10 @@
     state.checkedItemNos.clear();
     renderStep3Items();
     renderReceiptLinks();
-    toast(`No. ${nos.join(", ")} に画像を紐づけました`, "success");
+    renderCloudGallery(state.cloudImages);
+    renderGallery("upload-gallery", state.uploadedImages);
+    scheduleDraftSave();
+    toast(`No. ${nos.join(", ")} に証憑を紐づけました`, "success");
   }
 
   function renderReceiptLinks() {
@@ -1266,6 +1665,9 @@
         state.receiptLinks = state.receiptLinks.filter((l) => l.id !== btn.dataset.removeLink);
         renderStep3Items();
         renderReceiptLinks();
+        renderCloudGallery(state.cloudImages);
+        renderGallery("upload-gallery", state.uploadedImages);
+        scheduleDraftSave();
       };
     });
   }
@@ -1788,7 +2190,35 @@
     };
 
     // Step 3
-    $("btn-refresh-images").onclick = refreshReceiptGalleries;
+    $("btn-save-draft").onclick = () => saveDraftNow(false);
+    $("btn-reset-draft").onclick = resetDraftSession;
+    $("btn-open-od-receipt-folder").onclick = () => {
+      if (state.cloudFolderWebUrl) {
+        window.open(state.cloudFolderWebUrl, "_blank", "noopener");
+      } else {
+        toast("OneDrive にサインインし、「⚙️ 設定」で証憑フォルダを指定してから再読込してください");
+      }
+    };
+    $("toggle-unlinked-only").onchange = () => {
+      renderCloudGallery(state.cloudImages);
+      renderGallery("upload-gallery", state.uploadedImages);
+    };
+    $("btn-zoom-in").onclick = () => {
+      state.viewerZoom = Math.min(250, state.viewerZoom + 25);
+      applyViewerZoom();
+    };
+    $("btn-zoom-out").onclick = () => {
+      state.viewerZoom = Math.max(50, state.viewerZoom - 25);
+      applyViewerZoom();
+    };
+    $("btn-zoom-reset").onclick = () => {
+      state.viewerZoom = 100;
+      applyViewerZoom();
+    };
+    $("btn-refresh-images").onclick = () => {
+      state.cloudImportedMap = {};
+      refreshReceiptGalleries();
+    };
     $("btn-clear-item-selection").onclick = () => {
       state.checkedItemNos.clear();
       renderStep3Items();
