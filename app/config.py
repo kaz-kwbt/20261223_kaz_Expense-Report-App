@@ -25,6 +25,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "receipt_addressee": "天山アルテック株式会社",
     "web_excel_url": "",
     "google_calendar_url": "https://calendar.google.com/calendar/u/0/r",
+    "google_calendar_ical_url": "",
+    "onedrive_client_id": "",
+    "onedrive_tenant_id": "common",
+    "onedrive_ledger_path": "",
+    "onedrive_reports_dir": "",
+    "onedrive_screenshot_dir": "",
+    "onedrive_output_dir": "",
 }
 
 

@@ -68,6 +68,22 @@ def _open_workbook_readonly_bytes(path: Path) -> openpyxl.Workbook:
     return openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
 
 
+def extract_last_expense_date_from_bytes(raw_bytes: bytes) -> date | None:
+    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    try:
+        ws = wb["Sheet1"] if "Sheet1" in wb.sheetnames else wb.worksheets[0]
+        max_date: date | None = None
+        for row in ws.iter_rows(min_row=8, max_col=6, values_only=True):
+            if not row or len(row) < 2:
+                continue
+            d = _to_date(row[1])
+            if d and (max_date is None or d > max_date):
+                max_date = d
+        return max_date
+    finally:
+        wb.close()
+
+
 def inspect_previous_reports(reports_dir: str) -> dict[str, Any]:
     """Find the latest existing expense report in reports_dir and extract its last expense date."""
     result: dict[str, Any] = {
@@ -134,18 +150,15 @@ def inspect_previous_reports(reports_dir: str) -> dict[str, Any]:
     return result
 
 
-def read_ledger(
-    ledger_path: str,
+def read_ledger_bytes(
+    raw_bytes: bytes,
+    source_label: str,
     sheet_name: str = "记账_日元",
     debit_filter: str = "应收账款 天山アルテック",
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict[str, Any]:
-    """Read source ledger strictly read-only, filter, sort ascending in memory, and estimate fields."""
-    path = Path(ledger_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"仕訳帳ファイルが見つかりません: {ledger_path}")
-
+    """Read source ledger from in-memory bytes strictly read-only, filter, sort ascending, and estimate fields."""
     rules = load_rules()
     internal_keywords: list[str] = [
         k.lower() for k in rules.get("internal_transfer_keywords", [])
@@ -154,7 +167,7 @@ def read_ledger(
     start_d = _to_date(start_date) if start_date else None
     end_d = _to_date(end_date) if end_date else None
 
-    wb = _open_workbook_readonly_bytes(path)
+    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
     try:
         if sheet_name not in wb.sheetnames:
             raise ValueError(
@@ -304,7 +317,7 @@ def read_ledger(
     )
 
     return {
-        "ledger_path": str(path),
+        "ledger_path": source_label,
         "sheet_name": sheet_name,
         "header_row": header_row_idx,
         "debit_filter": debit_filter,
@@ -313,3 +326,24 @@ def read_ledger(
         "selected_count": sum(1 for i in raw_items if i["selected"]),
         "items": raw_items,
     }
+
+
+def read_ledger(
+    ledger_path: str,
+    sheet_name: str = "记账_日元",
+    debit_filter: str = "应收账款 天山アルテック",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict[str, Any]:
+    """Read source ledger strictly read-only from a local file path."""
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"仕訳帳ファイルが見つかりません: {ledger_path}")
+    return read_ledger_bytes(
+        raw_bytes=path.read_bytes(),
+        source_label=str(path),
+        sheet_name=sheet_name,
+        debit_filter=debit_filter,
+        start_date=start_date,
+        end_date=end_date,
+    )

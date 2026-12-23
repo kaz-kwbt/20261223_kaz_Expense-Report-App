@@ -1,13 +1,16 @@
 (() => {
   const state = {
-    version: "0.1.0",
+    version: "0.4.0",
     config: {},
     pathStatus: {},
+    onedriveStatus: { configured: false, signed_in: false },
     rules: { categories: [], learned_rules: [] },
     currentStep: 1,
     ledgerItems: [],        // All extracted rows from Step 1
     workingItems: [],       // Selected rows (numbered 1..N) edited in Step 2-5
     modifiedIds: new Set(), // Track edited rows in Step 2 for batch learning
+    calendarEvents: {},     // { "YYYY-MM-DD": [{ time, summary, location }] }
+    cloudImages: [],
     folderImages: [],
     uploadedImages: [],
     activeImage: null,
@@ -15,6 +18,8 @@
     receiptLinks: [],       // [{ id, image_id, image_url, filename, item_nos: [5, 7] }]
     lastValidation: null,
     latestTemplatePath: "",
+    odPollTimer: null,
+    odBrowserState: { currentPath: "", parentPath: "", targetInputId: "", pickType: "file" },
   };
 
   // ---------- Helpers ----------
@@ -71,7 +76,10 @@
       el.classList.toggle("active", el.id === `step-${step}`);
     });
 
-    if (step === 2) renderStep2();
+    if (step === 2) {
+      renderStep2();
+      loadCalendarEventsForWorkingItems(false);
+    }
     if (step === 3) {
       renderStep3Items();
       renderReceiptLinks();
@@ -146,16 +154,24 @@
       state.version = meta.version;
       state.config = meta.config;
       state.pathStatus = meta.path_status;
+      state.onedriveStatus = meta.onedrive_status || { configured: false, signed_in: false };
       state.rules = rules;
 
       $("version-badge").textContent = `v${state.version}`;
       $("learned-count-pill").textContent = String((rules.learned_rules || []).length);
 
       applyConfigToUI(meta.config);
+      renderOneDriveAuthUI();
       renderCategoryHelpers();
       updateFilenamePreview();
 
-      if (meta.config.reports_dir) {
+      if (!meta.config.onedrive_client_id && meta.config.ledger_path) {
+        switchLedgerTab("local");
+      }
+
+      if (state.onedriveStatus.signed_in && meta.config.onedrive_reports_dir) {
+        checkPreviousReports(true);
+      } else if (meta.config.reports_dir) {
         checkPreviousReports(true);
       }
     } catch (err) {
@@ -168,11 +184,195 @@
     $("meta-applicant").value = cfg.applicant_name || "冯熙";
     $("meta-department").value = cfg.department || "天山アルテック大阪事務所";
     $("ledger-path").value = cfg.ledger_path || "";
+    $("od-ledger-path").value = cfg.onedrive_ledger_path || "";
     $("ledger-sheet").value = cfg.ledger_sheet || "记账_日元";
     $("ledger-debit").value = cfg.default_debit_filter || "应收账款 天山アルテック";
     $("export-output-dir").value = cfg.output_dir || cfg.reports_dir || "";
+    $("export-od-dir").value = cfg.onedrive_output_dir || cfg.onedrive_reports_dir || "";
     $("export-template-path").value = cfg.template_path || "";
     $("checklist-addressee").textContent = cfg.receipt_addressee || "天山アルテック株式会社";
+  }
+
+  function switchLedgerTab(tabName) {
+    document.querySelectorAll("[data-ledger-tab]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.ledgerTab === tabName)
+    );
+    ["onedrive", "local", "upload"].forEach((t) => {
+      const el = $(`ledger-tab-${t}`);
+      if (el) el.classList.toggle("active", t === tabName);
+    });
+  }
+
+  // ---------- OneDrive Graph API Auth & Browser ----------
+  function renderOneDriveAuthUI() {
+    const st = state.onedriveStatus || {};
+    const step1Bar = $("od-step1-auth-bar");
+    const cfgBar = $("cfg-od-status");
+    const codeBox = $("od-device-code-box");
+
+    let html = "";
+    if (!st.configured) {
+      html = `
+        <div><strong>OneDrive クラウド未設定：</strong> 右上の「⚙️ OneDrive・基本設定」で Azure Client ID を登録するとクラウドから直接読み込めます。</div>
+        <button class="btn btn-secondary btn-sm" data-open-settings-inline>⚙️ 設定を開く</button>
+      `;
+      if (codeBox) codeBox.classList.add("hidden");
+    } else if (st.signed_in) {
+      const who = st.account?.name || st.account?.username || "サインイン済";
+      html = `
+        <div>✅ <strong>OneDrive クラウド接続中：</strong> ${esc(who)}</div>
+        <button class="btn btn-ghost btn-sm" data-od-logout>サインアウト</button>
+      `;
+      if (codeBox) codeBox.classList.add("hidden");
+    } else {
+      html = `
+        <div>☁️ <strong>OneDrive 未サインイン</strong>${st.last_error ? `（前回エラー: ${esc(st.last_error)}）` : ""}</div>
+        <button class="btn btn-primary btn-sm" data-od-login>🔑 Microsoft にサインイン</button>
+      `;
+    }
+
+    if (step1Bar) step1Bar.innerHTML = html;
+    if (cfgBar) cfgBar.innerHTML = html;
+
+    document.querySelectorAll("[data-open-settings-inline]").forEach((b) => (b.onclick = openSettingsModal));
+    document.querySelectorAll("[data-od-login]").forEach((b) => (b.onclick = startOneDriveLogin));
+    document.querySelectorAll("[data-od-logout]").forEach((b) => (b.onclick = logoutOneDrive));
+
+    if (st.pending_login && st.user_code && codeBox) {
+      codeBox.classList.remove("hidden");
+      codeBox.innerHTML = `
+        <div>
+          <div><strong>サインイン用コードを入力してください：</strong> <span class="device-code-value">${esc(st.user_code)}</span></div>
+          <div class="hint">下のボタンを押すとコードをコピーして Microsoft の認証ページが開きます（完了まで自動待機中...）</div>
+        </div>
+        <button id="btn-copy-open-devicelogin" class="btn btn-primary btn-sm">📋 コードをコピーして認証ページを開く</button>
+      `;
+      const btn = $("btn-copy-open-devicelogin");
+      if (btn) {
+        btn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(st.user_code);
+            toast(`コード ${st.user_code} をコピーしました`, "success");
+          } catch {}
+          window.open(st.verification_uri || "https://microsoft.com/devicelogin", "_blank", "noopener");
+        };
+      }
+    }
+  }
+
+  async function startOneDriveLogin() {
+    try {
+      const res = await api("/api/onedrive/login/start", { method: "POST" });
+      state.onedriveStatus = {
+        configured: true,
+        signed_in: false,
+        pending_login: true,
+        user_code: res.user_code,
+        verification_uri: res.verification_uri,
+        message: res.message,
+      };
+      renderOneDriveAuthUI();
+      $("settings-modal").classList.add("hidden");
+      switchLedgerTab("onedrive");
+      toast(`認証コード ${res.user_code} を発行しました。認証ページで入力してください`, "info");
+
+      if (state.odPollTimer) clearInterval(state.odPollTimer);
+      state.odPollTimer = setInterval(async () => {
+        try {
+          const st = await api("/api/onedrive/status");
+          state.onedriveStatus = st;
+          renderOneDriveAuthUI();
+          if (st.signed_in) {
+            clearInterval(state.odPollTimer);
+            state.odPollTimer = null;
+            toast("OneDrive にサインインしました！", "success");
+          } else if (!st.pending_login) {
+            clearInterval(state.odPollTimer);
+            state.odPollTimer = null;
+            if (st.last_error) toast(`サインイン失敗: ${st.last_error}`, "error");
+          }
+        } catch {}
+      }, 2500);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function logoutOneDrive() {
+    await api("/api/onedrive/logout", { method: "POST" });
+    state.onedriveStatus = {
+      configured: Boolean(state.config.onedrive_client_id),
+      signed_in: false,
+      pending_login: false,
+    };
+    renderOneDriveAuthUI();
+    toast("OneDrive からサインアウトしました");
+  }
+
+  async function openOneDriveBrowser(targetInputId, pickType = "file") {
+    if (!state.onedriveStatus?.signed_in) {
+      toast("先に OneDrive にサインインしてください", "error");
+      return;
+    }
+    state.odBrowserState = { currentPath: "", parentPath: "", targetInputId, pickType };
+    $("od-browser-modal").classList.remove("hidden");
+    $("btn-od-select-folder").classList.toggle("hidden", pickType !== "folder");
+    await loadOneDriveFolder("");
+  }
+
+  async function loadOneDriveFolder(path) {
+    const tbody = $("od-browser-tbody");
+    tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">読み込み中...</td></tr>`;
+    try {
+      const res = await api(`/api/onedrive/browse?path=${encodeURIComponent(path)}`);
+      state.odBrowserState.currentPath = res.current_path;
+      state.odBrowserState.parentPath = res.parent_path;
+      $("od-browser-path").textContent = "/" + (res.current_path || "");
+      $("btn-od-up").disabled = !res.current_path;
+
+      if (!res.entries.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">このフォルダは空です</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = res.entries
+        .map((e) => {
+          const dt = e.last_modified ? e.last_modified.slice(0, 16).replace("T", " ") : "";
+          if (e.is_folder) {
+            return `
+              <tr>
+                <td><button class="btn btn-ghost btn-sm" data-od-open="${esc(e.path)}">📁 ${esc(e.name)}</button></td>
+                <td>フォルダ</td>
+                <td>${esc(dt)}</td>
+                <td>${state.odBrowserState.pickType === "folder" ? `<button class="btn btn-primary btn-sm" data-od-choose="${esc(e.path)}">選択</button>` : ""}</td>
+              </tr>
+            `;
+          }
+          return `
+            <tr>
+              <td>📄 ${esc(e.name)}</td>
+              <td>ファイル</td>
+              <td>${esc(dt)}</td>
+              <td>${state.odBrowserState.pickType === "file" ? `<button class="btn btn-primary btn-sm" data-od-choose="${esc(e.path)}">選択</button>` : ""}</td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      tbody.querySelectorAll("[data-od-open]").forEach((btn) => {
+        btn.onclick = () => loadOneDriveFolder(btn.dataset.odOpen);
+      });
+      tbody.querySelectorAll("[data-od-choose]").forEach((btn) => {
+        btn.onclick = () => {
+          const input = $(state.odBrowserState.targetInputId);
+          if (input) input.value = btn.dataset.odChoose;
+          $("od-browser-modal").classList.add("hidden");
+          toast(`選択しました: ${btn.dataset.odChoose}`, "success");
+        };
+      });
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">${esc(err.message)}</td></tr>`;
+    }
   }
 
   function renderCategoryHelpers() {
@@ -202,21 +402,29 @@
   // ---------- Step 1: Previous Reports & Ledger Load ----------
   async function checkPreviousReports(silent = false) {
     try {
-      const res = await api("/api/reports/previous");
+      let res = null;
+      if (state.onedriveStatus?.signed_in && state.config.onedrive_reports_dir) {
+        res = await api("/api/onedrive/reports/previous");
+      }
+      if (!res || !res.found) {
+        res = await api("/api/reports/previous");
+      }
       const banner = $("prev-report-banner");
       if (!res.found) {
         banner.classList.add("hidden");
         if (!silent) toast("過去の精算書フォルダが未設定か、対象ファイルが見つかりませんでした");
         return;
       }
-      state.latestTemplatePath = res.latest_report_path;
-      if (!$("export-template-path").value) {
-        $("export-template-path").value = res.latest_report_path;
+      if (res.source !== "onedrive") {
+        state.latestTemplatePath = res.latest_report_path;
+        if (!$("export-template-path").value) {
+          $("export-template-path").value = res.latest_report_path;
+        }
       }
       banner.classList.remove("hidden");
       banner.innerHTML = `
         <div>
-          <strong>前回精算書を検出：</strong> ${esc(res.latest_report_name)}
+          <strong>前回精算書を検出${res.source === "onedrive" ? "（OneDriveクラウド）" : ""}：</strong> ${esc(res.latest_report_name)}
           ${res.last_expense_date ? `（最終明細日：<code>${esc(res.last_expense_date)}</code> → おすすめ開始日：<code>${esc(res.suggested_start_date)}</code>）` : ""}
         </div>
         ${res.suggested_start_date ? `<button id="btn-apply-suggested-range" class="btn btn-primary btn-sm">この期間を適用</button>` : ""}
@@ -234,25 +442,53 @@
     }
   }
 
-  async function loadLedger() {
-    const ledgerPath = $("ledger-path").value.trim();
+  function applyLoadedLedgerData(data) {
+    state.ledgerItems = data.items || [];
+    state.workingItems = [];
+    state.modifiedIds.clear();
+    state.receiptLinks = [];
+    state.checkedItemNos.clear();
+
+    const dl = $("debit-options");
+    dl.innerHTML = "";
+    (data.debit_options || []).forEach((optVal) => {
+      const opt = document.createElement("option");
+      opt.value = optVal;
+      dl.appendChild(opt);
+    });
+
+    renderStep1Table();
+    toast(`${data.total_extracted} 件を昇順で読み込みました（元ファイル未変更）`, "success");
+  }
+
+  async function loadLedger(source = "local") {
+    const ledgerPath =
+      source === "onedrive" ? $("od-ledger-path").value.trim() : $("ledger-path").value.trim();
     const sheetName = $("ledger-sheet").value.trim() || "记账_日元";
     const debitFilter = $("ledger-debit").value.trim();
     const startDate = $("filter-start").value || null;
     const endDate = $("filter-end").value || null;
 
     if (!ledgerPath) {
-      toast("仕訳帳 Excel のパスを入力してください", "error");
+      toast(
+        source === "onedrive"
+          ? "OneDrive 上の仕訳帳パスを選択または入力してください"
+          : "ローカル仕訳帳 Excel のパスを入力してください",
+        "error"
+      );
       return;
     }
 
-    $("btn-load-ledger").disabled = true;
-    $("btn-load-ledger").textContent = "読み込み中...";
+    const btn = source === "onedrive" ? $("btn-load-ledger-od") : $("btn-load-ledger");
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "読み込み中...";
     try {
       const data = await api("/api/ledger/load", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          source,
           ledger_path: ledgerPath,
           sheet_name: sheetName,
           debit_filter: debitFilter,
@@ -260,29 +496,29 @@
           end_date: endDate,
         }),
       });
-
-      state.ledgerItems = data.items || [];
-      state.workingItems = [];
-      state.modifiedIds.clear();
-      state.receiptLinks = [];
-      state.checkedItemNos.clear();
-
-      // Update debit datalist
-      const dl = $("debit-options");
-      dl.innerHTML = "";
-      (data.debit_options || []).forEach((optVal) => {
-        const opt = document.createElement("option");
-        opt.value = optVal;
-        dl.appendChild(opt);
-      });
-
-      renderStep1Table();
-      toast(`${data.total_extracted} 件を昇順で読み込みました（元ファイル未変更）`, "success");
+      applyLoadedLedgerData(data);
     } catch (err) {
       toast(err.message, "error");
     } finally {
-      $("btn-load-ledger").disabled = false;
-      $("btn-load-ledger").textContent = "📥 仕訳帳を読み込む";
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+
+  async function uploadLedgerFile(file) {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("sheet_name", $("ledger-sheet").value.trim() || "记账_日元");
+    fd.append("debit_filter", $("ledger-debit").value.trim());
+    if ($("filter-start").value) fd.append("start_date", $("filter-start").value);
+    if ($("filter-end").value) fd.append("end_date", $("filter-end").value);
+
+    try {
+      const data = await api("/api/ledger/upload", { method: "POST", body: fd });
+      applyLoadedLedgerData(data);
+    } catch (err) {
+      toast(err.message, "error");
     }
   }
 
@@ -361,8 +597,82 @@
     $("kpi-selected-total").textContent = fmtYen(total);
   }
 
-  // ---------- Step 2: Category & Learning Dictionary ----------
+  // ---------- Step 2: Category & Learning Dictionary + iCal Events ----------
   let dragSrcIndex = null;
+
+  function renderCalChipsHTML(isoDate) {
+    const events = state.calendarEvents[isoDate] || [];
+    if (!events.length) return "";
+    return events
+      .slice(0, 5)
+      .map((ev) => {
+        const label = ev.time && ev.time !== "終日" ? `${ev.time} ${ev.summary}` : ev.summary;
+        return `<button type="button" class="cal-chip" data-cal-insert="${esc(ev.summary)}" title="クリックして備考に追加（${esc(label)}${ev.location ? " / " + esc(ev.location) : ""}）">＋ ${esc(label)}</button>`;
+      })
+      .join("");
+  }
+
+  function updateRowCalChips(tr, isoDate) {
+    const container = tr.querySelector("[data-cal-chips]");
+    if (!container) return;
+    container.innerHTML = renderCalChipsHTML(isoDate);
+    wireCalChipClicks(tr);
+  }
+
+  function wireCalChipClicks(tr) {
+    const id = tr.dataset.itemId;
+    const item = state.workingItems.find((w) => w.id === id);
+    if (!item) return;
+    tr.querySelectorAll("[data-cal-insert]").forEach((chip) => {
+      chip.onclick = () => {
+        const text = chip.dataset.calInsert || "";
+        const remarksInput = tr.querySelector('[data-field="remarks"]');
+        if (!remarksInput) return;
+        const cur = remarksInput.value.trim();
+        const next = cur ? (cur.includes(text) ? cur : `${cur} / ${text}`) : text;
+        remarksInput.value = next;
+        item.remarks = next;
+        state.modifiedIds.add(id);
+        const learnBtn = tr.querySelector("[data-learn-row]");
+        if (learnBtn) {
+          learnBtn.classList.remove("btn-ghost");
+          learnBtn.classList.add("btn-primary");
+        }
+      };
+    });
+  }
+
+  async function loadCalendarEventsForWorkingItems(forceRefresh = false) {
+    if (!state.config.google_calendar_ical_url) {
+      if (forceRefresh) {
+        toast("「⚙️ 設定」で Google カレンダー非公開 iCal URL（.ics）を登録してください");
+      }
+      return;
+    }
+    const dates = state.workingItems
+      .map((i) => i.date)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d || ""))
+      .sort();
+    if (!dates.length) return;
+
+    try {
+      const res = await api(
+        `/api/calendar/events?start_date=${dates[0]}&end_date=${dates[dates.length - 1]}&refresh=${forceRefresh ? "true" : "false"}`
+      );
+      if (res.configured) {
+        state.calendarEvents = { ...state.calendarEvents, ...(res.events_by_date || {}) };
+        document.querySelectorAll("#step2-tbody tr[data-item-id]").forEach((tr) => {
+          const item = state.workingItems.find((w) => w.id === tr.dataset.itemId);
+          if (item) updateRowCalChips(tr, item.date);
+        });
+        if (forceRefresh) {
+          toast(`Google カレンダーの予定を ${res.total_events} 件取得しました`, "success");
+        }
+      }
+    } catch (err) {
+      if (forceRefresh) toast(err.message, "error");
+    }
+  }
 
   function renderStep2() {
     if (state.workingItems.length === 0 && state.ledgerItems.some((i) => i.selected)) {
@@ -441,6 +751,7 @@
             <td>
               <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" />
               <div class="source-diff ${remarksChanged ? "changed" : ""}" data-diff="remarks">${esc(remarksNote)}</div>
+              <div class="cal-chips" data-cal-chips>${renderCalChipsHTML(item.date)}</div>
             </td>
             <td>
               <button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="場所・摘要 → 内容・支払先・備考・種別を学習辞書に保存">💾 学習</button>
@@ -479,6 +790,11 @@
               diffEl.textContent = changed ? `元(仕訳日): ${item.source_date}` : "";
               diffEl.classList.toggle("changed", changed);
             }
+            if (state.calendarEvents[item.date]) {
+              updateRowCalChips(tr, item.date);
+            } else if (state.config.google_calendar_ical_url && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
+              loadCalendarEventsForWorkingItems(false);
+            }
           } else if (field === "payee") {
             const diffEl = tr.querySelector('[data-diff="payee"]');
             if (diffEl && item.location) {
@@ -503,6 +819,7 @@
       if (learnBtn) {
         learnBtn.onclick = () => learnSingleItem(item);
       }
+      wireCalChipClicks(tr);
 
       // Drag-and-drop reorder via handle only (so text selection inside inputs is never disrupted)
       const handle = tr.querySelector(".drag-handle");
@@ -710,7 +1027,7 @@
 
       const note = $("folder-status-note");
       if (!res.screenshot_dir) {
-        note.textContent = "OneDrive スクショフォルダが未設定です。右上の「⚙️ OneDrive・基本設定」から設定すると自動で画像一覧が表示されます。";
+        note.textContent = "ローカル スクショフォルダが未設定です。";
       } else if (!res.folder_exists) {
         note.textContent = `設定フォルダが見つかりません: ${res.screenshot_dir}`;
       } else {
@@ -719,9 +1036,67 @@
 
       renderGallery("folder-gallery", state.folderImages);
       renderGallery("upload-gallery", state.uploadedImages);
+
+      const cloudNote = $("cloud-status-note");
+      const cloudGal = $("cloud-gallery");
+      if (!state.onedriveStatus?.signed_in) {
+        cloudNote.textContent = "OneDrive にサインインするとクラウド上のスクショ一覧が表示されます。";
+        cloudGal.innerHTML = "";
+      } else if (!state.config.onedrive_screenshot_dir) {
+        cloudNote.textContent = "「⚙️ 設定」で OneDrive スクショフォルダを指定してください。";
+        cloudGal.innerHTML = "";
+      } else {
+        try {
+          const cres = await api("/api/onedrive/screenshots");
+          state.cloudImages = cres.images || [];
+          cloudNote.textContent = `OneDrive: /${cres.folder}（${state.cloudImages.length} 件・クリックで取込）`;
+          renderCloudGallery(state.cloudImages);
+        } catch (cerr) {
+          cloudNote.textContent = cerr.message;
+        }
+      }
     } catch (err) {
       toast(err.message, "error");
     }
+  }
+
+  function renderCloudGallery(images) {
+    const el = $("cloud-gallery");
+    if (!images.length) {
+      el.innerHTML = `<div class="hint" style="grid-column:1/-1;padding:12px;">クラウドフォルダに画像がありません</div>`;
+      return;
+    }
+    el.innerHTML = images
+      .map(
+        (img) => `
+        <div class="thumb-card" data-import-cloud="${esc(img.remote_path)}" data-import-name="${esc(img.filename)}">
+          ${img.thumbnail_url ? `<img src="${esc(img.thumbnail_url)}" alt="${esc(img.filename)}" loading="lazy" />` : `<div style="height:92px;display:flex;align-items:center;justify-content:center;background:#f1f5f9;">🖼️</div>`}
+          <div class="thumb-name" title="${esc(img.filename)}">${esc(img.filename)}</div>
+        </div>
+      `
+      )
+      .join("");
+
+    el.querySelectorAll("[data-import-cloud]").forEach((card) => {
+      card.onclick = async () => {
+        try {
+          toast(`OneDrive から取得中: ${card.dataset.importName}...`);
+          const imported = await api("/api/onedrive/screenshots/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              remote_path: card.dataset.importCloud,
+              filename: card.dataset.importName,
+            }),
+          });
+          await refreshReceiptGalleries();
+          selectActiveImage(imported);
+          toast(`取り込み完了: ${card.dataset.importName}`, "success");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    });
   }
 
   function renderGallery(containerId, images) {
@@ -1092,14 +1467,20 @@
           creation_date: $("export-creation-date").value,
           template_path: $("export-template-path").value.trim(),
           output_dir: $("export-output-dir").value.trim(),
+          upload_to_onedrive: $("export-upload-onedrive").checked,
+          onedrive_output_dir: $("export-od-dir").value.trim(),
         }),
       });
 
       const box = $("export-result-box");
       box.classList.remove("hidden");
+      const odInfo = res.onedrive_upload
+        ? `<p><strong>☁️ OneDrive アップロード先：</strong> <code>/${esc(res.onedrive_upload.path)}</code> ${res.onedrive_upload.web_url ? `<a href="${esc(res.onedrive_upload.web_url)}" target="_blank" rel="noopener">OneDrive で開く ↗</a>` : ""}</p>`
+        : "";
       box.innerHTML = `
         <h3 style="margin-top:0;color:#16a34a;">✅ 経費精算書 Excel を出力しました！</h3>
-        <p><strong>保存先：</strong> <code>${esc(res.output_path)}</code></p>
+        <p><strong>ローカル保存先：</strong> <code>${esc(res.output_path)}</code></p>
+        ${odInfo}
         <p class="hint">使用書式：${esc(res.used_template)} / 明細 ${res.item_count} 件 / 合計 ${fmtYen(res.grand_total)}
           ${res.renamed_to_avoid_overwrite ? "（同名ファイルが存在したため上書き防止で連番を付与しました）" : ""}
         </p>
@@ -1120,7 +1501,15 @@
       const meta = await api("/api/meta");
       state.config = meta.config;
       state.pathStatus = meta.path_status;
+      state.onedriveStatus = meta.onedrive_status || state.onedriveStatus;
       const c = meta.config;
+      $("cfg-od-client-id").value = c.onedrive_client_id || "";
+      $("cfg-od-tenant-id").value = c.onedrive_tenant_id || "common";
+      $("cfg-od-ledger-path").value = c.onedrive_ledger_path || "";
+      $("cfg-od-reports-dir").value = c.onedrive_reports_dir || "";
+      $("cfg-od-screenshot-dir").value = c.onedrive_screenshot_dir || "";
+      $("cfg-od-output-dir").value = c.onedrive_output_dir || "";
+      $("cfg-gcal-ical-url").value = c.google_calendar_ical_url || "";
       $("cfg-ledger-path").value = c.ledger_path || "";
       $("cfg-ledger-sheet").value = c.ledger_sheet || "记账_日元";
       $("cfg-debit-filter").value = c.default_debit_filter || "应收账款 天山アルテック";
@@ -1133,6 +1522,7 @@
       $("cfg-addressee").value = c.receipt_addressee || "天山アルテック株式会社";
       $("cfg-web-excel-url").value = c.web_excel_url || "";
       $("cfg-gcal-url").value = c.google_calendar_url || "https://calendar.google.com/calendar/u/0/r";
+      renderOneDriveAuthUI();
 
       renderPathStatus("status-ledger-path", meta.path_status.ledger_path);
       renderPathStatus("status-reports-dir", meta.path_status.reports_dir);
@@ -1177,15 +1567,27 @@
           receipt_addressee: $("cfg-addressee").value.trim(),
           web_excel_url: $("cfg-web-excel-url").value.trim(),
           google_calendar_url: $("cfg-gcal-url").value.trim(),
+          google_calendar_ical_url: $("cfg-gcal-ical-url").value.trim(),
+          onedrive_client_id: $("cfg-od-client-id").value.trim(),
+          onedrive_tenant_id: $("cfg-od-tenant-id").value.trim() || "common",
+          onedrive_ledger_path: $("cfg-od-ledger-path").value.trim(),
+          onedrive_reports_dir: $("cfg-od-reports-dir").value.trim(),
+          onedrive_screenshot_dir: $("cfg-od-screenshot-dir").value.trim(),
+          onedrive_output_dir: $("cfg-od-output-dir").value.trim(),
         }),
       });
       state.config = res.config;
       state.pathStatus = res.path_status;
+      const st = await api("/api/onedrive/status");
+      state.onedriveStatus = st;
       applyConfigToUI(res.config);
+      renderOneDriveAuthUI();
       updateFilenamePreview();
       $("settings-modal").classList.add("hidden");
       toast("設定をローカル config.json に保存しました", "success");
-      if (res.config.reports_dir) checkPreviousReports(true);
+      if (state.currentStep === 2 && res.config.google_calendar_ical_url) {
+        loadCalendarEventsForWorkingItems(true);
+      }
     } catch (err) {
       toast(err.message, "error");
     }
@@ -1249,8 +1651,44 @@
     $("export-creation-date").onchange = updateFilenamePreview;
 
     // Step 1
+    document.querySelectorAll("[data-ledger-tab]").forEach((btn) => {
+      btn.onclick = () => switchLedgerTab(btn.dataset.ledgerTab);
+    });
     $("btn-check-prev").onclick = () => checkPreviousReports(false);
-    $("btn-load-ledger").onclick = loadLedger;
+    $("btn-load-ledger").onclick = () => loadLedger("local");
+    $("btn-load-ledger-od").onclick = () => loadLedger("onedrive");
+    $("btn-browse-od-ledger").onclick = () => openOneDriveBrowser("od-ledger-path", "file");
+
+    const ldz = $("ledger-dropzone");
+    const lfi = $("ledger-file-input");
+    ldz.onclick = () => lfi.click();
+    lfi.onchange = () => {
+      if (lfi.files?.[0]) uploadLedgerFile(lfi.files[0]);
+      lfi.value = "";
+    };
+    ldz.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      ldz.classList.add("dragover");
+    });
+    ldz.addEventListener("dragleave", () => ldz.classList.remove("dragover"));
+    ldz.addEventListener("drop", (e) => {
+      e.preventDefault();
+      ldz.classList.remove("dragover");
+      if (e.dataTransfer?.files?.[0]) uploadLedgerFile(e.dataTransfer.files[0]);
+    });
+
+    // OneDrive Browser Modal
+    $("btn-od-up").onclick = () => loadOneDriveFolder(state.odBrowserState.parentPath);
+    $("btn-od-select-folder").onclick = () => {
+      const input = $(state.odBrowserState.targetInputId);
+      if (input) input.value = state.odBrowserState.currentPath;
+      $("od-browser-modal").classList.add("hidden");
+      toast(`フォルダを選択しました: /${state.odBrowserState.currentPath}`, "success");
+    };
+    document.querySelectorAll("[data-od-pick]").forEach((btn) => {
+      btn.onclick = () => openOneDriveBrowser(btn.dataset.odPick, btn.dataset.pickType || "file");
+    });
+
     $("btn-select-all").onclick = () => {
       state.ledgerItems.forEach((i) => (i.selected = true));
       renderStep1Table();
@@ -1270,6 +1708,7 @@
     };
 
     // Step 2
+    $("btn-refresh-ical").onclick = () => loadCalendarEventsForWorkingItems(true);
     $("btn-sort-step2-date").onclick = () => {
       const sorted = [...state.workingItems].sort((a, b) =>
         (a.date || "").localeCompare(b.date || "")
@@ -1310,9 +1749,11 @@
     document.querySelectorAll("[data-img-tab]").forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll("[data-img-tab]").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
+        ["cloud", "folder", "upload"].forEach((t) => {
+          const el = $(`tab-${t}`);
+          if (el) el.classList.toggle("active", t === btn.dataset.imgTab);
+        });
         btn.classList.add("active");
-        $(`tab-${btn.dataset.imgTab}`).classList.add("active");
       };
     });
 

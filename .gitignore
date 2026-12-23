@@ -12,6 +12,8 @@ build/
 # Personal / Local Configuration & Learned Data (NEVER commit personal paths or accounting data)
 config.json
 data/rules.json
+data/msal_token_cache.json
+data/cache/
 data/uploads/
 data/sessions/
 output/

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import rules as rules_mod
+from app.calendar_ics import parse_ics_events
 from app.exporter import build_output_filename, export_expense_report
 from app.ledger import read_ledger
 from app.main import app
@@ -264,10 +265,56 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.3.0"
+    assert r_meta.json()["version"] == "0.4.0"
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]
+    assert "google_calendar_ical_url" in r_meta.json()["config"]
+    assert "onedrive_client_id" in r_meta.json()["config"]
+    assert "onedrive_status" in r_meta.json()
 
     r_rules = client.get("/api/rules")
     assert r_rules.status_code == 200
     assert "categories" in r_rules.json()
+
+
+def test_ledger_upload_endpoint(tmp_path: Path) -> None:
+    ledger_file = tmp_path / "drop_ledger.xlsx"
+    _create_mock_ledger(ledger_file)
+    client = TestClient(app)
+    with ledger_file.open("rb") as f:
+        r = client.post(
+            "/api/ledger/upload",
+            files={"file": ("drop_ledger.xlsx", f, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            data={"sheet_name": "记账_日元", "debit_filter": "应收账款 天山アルテック"},
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total_extracted"] == 5
+    assert [i["date"] for i in body["items"]] == sorted(i["date"] for i in body["items"])
+
+
+def test_ical_parser_jst_and_recurring() -> None:
+    ics = (
+        b"BEGIN:VCALENDAR\r\n"
+        b"VERSION:2.0\r\n"
+        b"BEGIN:VEVENT\r\n"
+        b"SUMMARY:Fukuoka Trip\r\n"
+        b"DTSTART;VALUE=DATE:20261102\r\n"
+        b"DTEND;VALUE=DATE:20261103\r\n"
+        b"END:VEVENT\r\n"
+        b"BEGIN:VEVENT\r\n"
+        b"SUMMARY:Weekly Sync\r\n"
+        b"DTSTART:20261102T010000Z\r\n"
+        b"DTEND:20261102T020000Z\r\n"
+        b"RRULE:FREQ=WEEKLY;COUNT=2\r\n"
+        b"END:VEVENT\r\n"
+        b"END:VCALENDAR\r\n"
+    )
+    events = parse_ics_events(ics, date(2026, 11, 1), date(2026, 11, 15))
+    assert "2026-11-02" in events
+    assert "2026-11-09" in events
+    # 01:00 UTC == 10:00 JST
+    times_nov2 = [(e["time"], e["summary"]) for e in events["2026-11-02"]]
+    assert ("終日", "Fukuoka Trip") in times_nov2
+    assert ("10:00", "Weekly Sync") in times_nov2
+    assert ("10:00", "Weekly Sync") in [(e["time"], e["summary"]) for e in events["2026-11-09"]]

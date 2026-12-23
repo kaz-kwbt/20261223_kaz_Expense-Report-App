@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.4.0] - 2026-12-23
+### Added
+- **Microsoft Graph API（OneDrive クラウド直接接続）**:
+  - デバイスコード認証（`msal`）で OneDrive クラウドにサインインし、ローカル同期に頼らず最新の仕訳帳 Excel を読み取り専用で直接取得可能に
+  - OneDrive クラウドのフォルダ・ファイル参照ピッカー、前回精算書の日付検出、クラウドスクショ取込、生成した精算書 Excel の OneDrive 自動アップロード（上書き防止 `conflictBehavior=rename`）に対応
+- **Step 1 仕訳帳 Excel ドラッグ＆ドロップ読込（補助機能）**:
+  - ブラウザへ `.xlsx` をドロップするだけでメモリ内のみで解析・抽出可能
+- **Google カレンダー非公開 iCal URL（`.ics`）連携**:
+  - 設定画面に非公開 `.ics` URL を登録すると、Step 2 の各行の備考欄下にその日の予定チップを自動表示（繰り返し予定・JST 変換対応）
+  - 予定チップを 1 クリックするだけで備考欄へ直接挿入可能（乗車日などに日付を変更した際も予定を自動追従）
+
 ## [v0.3.0] - 2026-12-23
 ### Fixed
 - **Step 2 の Tab キー入力不具合を修正**: 入力確定（`onchange`）時にテーブル全体を再描画していたことでフォーカスが先頭セルへ戻っていた問題を解消し、セル単位のインプレース更新により `Tab` / `Shift+Tab` でスムーズに次のセルへ移動可能に

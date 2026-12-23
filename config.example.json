@@ -11,5 +11,12 @@
   "department": "天山アルテック大阪事務所",
   "receipt_addressee": "天山アルテック株式会社",
   "web_excel_url": "https://onedrive.live.com/edit.aspx?...",
-  "google_calendar_url": "https://calendar.google.com/calendar/u/0/r"
+  "google_calendar_url": "https://calendar.google.com/calendar/u/0/r",
+  "google_calendar_ical_url": "https://calendar.google.com/calendar/ical/.../private-.../basic.ics",
+  "onedrive_client_id": "",
+  "onedrive_tenant_id": "common",
+  "onedrive_ledger_path": "Documents/20230809 kaz 记账 人民币.xlsx",
+  "onedrive_reports_dir": "Documents/経費精算",
+  "onedrive_screenshot_dir": "Documents/領収書スクショ",
+  "onedrive_output_dir": "Documents/経費精算"
 }
