@@ -295,35 +295,36 @@ def _prepare_sheet2(
     else:
         ws2 = wb.create_sheet("Sheet2")
 
+    # Tighter metadata columns A..F so col G (証憑) is wide & sharp (~2 receipts per A4 page)
     col_widths = {
-        "A": 9.5,   # 明細番号
-        "B": 12.0,  # 日付
-        "C": 24.0,  # 支払先
-        "D": 12.0,  # 金額
-        "E": 7.5,   # 種別
-        "F": 9.5,   # 証憑ID
-        "G": 62.0,  # 領収書 (~440px wide)
+        "A": 6.5,   # 明細番号
+        "B": 10.5,  # 日付
+        "C": 16.0,  # 支払先 (wrap_text)
+        "D": 10.0,  # 金額
+        "E": 5.5,   # 種別
+        "F": 7.2,   # 証憑ID
+        "G": 96.0,  # 証憑 (~680px wide)
     }
     for col, width in col_widths.items():
         ws2.column_dimensions[col].width = width
 
     # Header row
-    ws2.row_dimensions[1].height = 24.0
+    ws2.row_dimensions[1].height = 28.0
     headers = (
-        (1, "明細番号"),
+        (1, "明細\n番号"),
         (2, "日付"),
         (3, "支払先"),
         (4, "金額"),
         (5, "種別"),
         (6, "証憑ID"),
-        (7, "領収書"),
+        (7, "証憑"),
     )
     for col, title in headers:
         cell = ws2.cell(1, col, title)
-        cell.font = Font(name=FONT_NAME, size=11, bold=True)
+        cell.font = Font(name=FONT_NAME, size=10.5, bold=True)
         cell.fill = HEADER_FILL
         cell.border = THIN_BORDER
-        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     item_by_no = {idx: item for idx, item in enumerate(items, start=1)}
 
@@ -349,9 +350,10 @@ def _prepare_sheet2(
         if item.get("has_receipt", "有") == "有" and item.get("receipt_type") == "paper"
     ]
 
-    # Max image display dimensions inside col G (width=62 ≈ 440px)
-    max_img_w_px = 420
-    max_img_h_px = 400
+    # Large, crisp image dimensions inside col G (width=96 ≈ 680px) -> ~2 rows per A4 page
+    max_img_w_px = 650
+    max_img_h_px = 540
+    paper_row_height_pt = 400.0  # Generous height for physically pasting paper receipts after printing
     keep_buffers: list[io.BytesIO] = []
 
     def _write_meta_cells(row_idx: int, item_no: int, kind_label: str, receipt_id: str) -> None:
@@ -382,7 +384,7 @@ def _prepare_sheet2(
 
         for col in range(1, 7):
             cell = ws2.cell(row_idx, col)
-            cell.font = Font(name=FONT_NAME, size=11)
+            cell.font = Font(name=FONT_NAME, size=10.5)
             cell.border = THIN_BORDER
 
     cur_row = 2
@@ -410,11 +412,8 @@ def _prepare_sheet2(
                     disp_w = max(1, int(round(orig_w * scale)))
                     disp_h = max(1, int(round(orig_h * scale)))
 
-                    save_scale = min(
-                        (max_img_w_px * 2) / max(orig_w, 1),
-                        (max_img_h_px * 2) / max(orig_h, 1),
-                        1.0,
-                    )
+                    # Preserve high resolution (~2.5x display, up to 1600px) so receipt amounts stay crisp when printed
+                    save_scale = min(1600 / max(orig_w, 1), 1600 / max(orig_h, 1), 1.0)
                     if save_scale < 1.0:
                         pil_img = pil_img.resize(
                             (
@@ -433,9 +432,9 @@ def _prepare_sheet2(
                 xl_img.width = disp_w
                 xl_img.height = disp_h
                 ws2.add_image(xl_img, f"G{cur_row}")
-                ws2.row_dimensions[cur_row].height = max(disp_h * 0.75 + 14.0, 28.0)
+                ws2.row_dimensions[cur_row].height = max(disp_h * 0.75 + 16.0, 28.0)
             else:
-                g_cell.value = f"↑ 証憑ID {receipt_id}（No.{primary_no}）の画像を参照"
+                g_cell.value = f"↑ 証憑ID {receipt_id}（No.{primary_no}）の証憑を参照"
                 g_cell.font = MUTED_FONT
                 g_cell.fill = REF_FILL
                 g_cell.alignment = Alignment(horizontal="left", vertical="center")
@@ -443,15 +442,15 @@ def _prepare_sheet2(
 
             cur_row += 1
 
-    # Write Paper receipts (P-01, P-02, ...)
+    # Write Paper receipts (P-01, P-02, ...) with spacious paste box height (~2 per A4 page)
     for p_idx, item_no in enumerate(paper_nos, start=1):
         receipt_id = f"P-{p_idx:02d}"
         _write_meta_cells(cur_row, item_no, "紙", receipt_id)
         g_cell = ws2.cell(cur_row, 7, "紙")
         g_cell.font = Font(name=FONT_NAME, size=11)
         g_cell.border = THIN_BORDER
-        g_cell.alignment = Alignment(horizontal="left", vertical="center")
-        ws2.row_dimensions[cur_row].height = 24.0
+        g_cell.alignment = Alignment(horizontal="left", vertical="top")
+        ws2.row_dimensions[cur_row].height = paper_row_height_pt
         cur_row += 1
 
     last_row = max(1, cur_row - 1)
@@ -459,6 +458,10 @@ def _prepare_sheet2(
     ws2.print_title_rows = "1:1"
     ws2.page_setup.orientation = ws2.ORIENTATION_PORTRAIT
     ws2.page_setup.paperSize = ws2.PAPERSIZE_A4
+    ws2.page_margins.left = 0.25
+    ws2.page_margins.right = 0.25
+    ws2.page_margins.top = 0.35
+    ws2.page_margins.bottom = 0.35
     ws2.sheet_properties.pageSetUpPr.fitToPage = True
     ws2.page_setup.fitToWidth = 1
     ws2.page_setup.fitToHeight = 0

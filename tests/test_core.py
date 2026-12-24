@@ -213,14 +213,15 @@ def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) 
     # Sheet2 Option A: 1 row per item, sorted by Receipt ID (E-01.., then P-01..)
     ws2 = wb["Sheet2"]
     assert [ws2.cell(1, c).value for c in range(1, 8)] == [
-        "明細番号",
+        "明細\n番号",
         "日付",
         "支払先",
         "金額",
         "種別",
         "証憑ID",
-        "領収書",
+        "証憑",
     ]
+    assert ws2.column_dimensions["G"].width >= 90
     # E-01 first row (No.1) has embedded image
     assert ws2["A2"].value == 1
     assert ws2["E2"].value == "電子"
@@ -232,11 +233,12 @@ def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) 
     assert "E-01" in str(ws2["G3"].value)
     assert "No.1" in str(ws2["G3"].value)
     assert len(ws2._images) == 1
-    # Paper items follow as P-01..
+    # Paper items follow as P-01.. with generous paste height
     assert ws2["A4"].value == 3
     assert ws2["E4"].value == "紙"
     assert ws2["F4"].value == "P-01"
     assert ws2["G4"].value == "紙"
+    assert ws2.row_dimensions[4].height >= 350
     assert ws2.auto_filter.ref == "A1:G31"
     wb.close()
 
@@ -273,7 +275,7 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.7.0"
+    assert r_meta.json()["version"] == "0.8.0"
     assert "ledger_path" not in r_meta.json()["config"]
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]

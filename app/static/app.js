@@ -1,5 +1,5 @@
 (() => {
-  const FRONTEND_VERSION = "0.7.0";
+  const FRONTEND_VERSION = "0.8.0";
 
   const state = {
     version: FRONTEND_VERSION,
@@ -10,6 +10,8 @@
     ledgerItems: [],        // All extracted rows from Step 1
     workingItems: [],       // All rows (active + excluded) in Step 2-5
     modifiedIds: new Set(), // Track edited rows in Step 2 for batch learning
+    focusedStep2Id: null,   // Track focused row in Step 2 for contextual row insert & active highlight
+    editingLinkId: null,    // When non-null, Step 3 is editing an existing receipt link in-place
     calendarEvents: {},     // { "YYYY-MM-DD": [{ time, summary, location }] }
     cloudImages: [],
     cloudFolderWebUrl: "",
@@ -976,6 +978,7 @@
     if (targetIdx < 0 || targetIdx >= state.workingItems.length) return;
 
     const itemId = state.workingItems[idx].id;
+    state.focusedStep2Id = itemId;
     const copy = [...state.workingItems];
     const [moved] = copy.splice(idx, 1);
     copy.splice(targetIdx, 0, moved);
@@ -983,18 +986,137 @@
     renderStep2();
     scheduleDraftSave();
 
-    // Keep keyboard focus AND smoothly keep the moved row centered in the viewport (never behind sticky header!)
+    focusAndRevealStep2Row(itemId, focusFieldOrAttr, true);
+  }
+
+  function focusAndRevealStep2Row(itemId, focusSelector = null, flash = false) {
     requestAnimationFrame(() => {
       const movedRow = document.querySelector(`#step2-tbody tr[data-item-id="${CSS.escape(itemId)}"]`);
       if (!movedRow) return;
-      if (focusFieldOrAttr) {
-        const el = movedRow.querySelector(focusFieldOrAttr);
-        if (el) {
-          el.focus({ preventScroll: true });
-        }
+      movedRow.classList.add("row-active");
+      if (flash) {
+        movedRow.classList.remove("row-moved-flash");
+        void movedRow.offsetWidth;
+        movedRow.classList.add("row-moved-flash");
+      }
+      if (focusSelector) {
+        const el = movedRow.querySelector(focusSelector);
+        if (el) el.focus({ preventScroll: true });
       }
       movedRow.scrollIntoView({ block: "center", behavior: "auto" });
     });
+  }
+
+  function insertManualRowAt(insertIdx, baseDateStr = null) {
+    const d = baseDateStr || todayISO();
+    const newItem = {
+      id: `manual_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      is_manual: true,
+      excluded: false,
+      date: d,
+      datetime_display: d,
+      datetime_iso: `${d}T00:00`,
+      location: "",
+      summary: "",
+      category: "出張旅費",
+      payee: "",
+      remarks: "",
+      has_receipt: "有",
+      receipt_type: "paper",
+      amount: 0,
+      confidence: "unknown",
+      match_reason: "手動追加",
+    };
+    const copy = [...state.workingItems];
+    const safeIdx = Math.max(0, Math.min(copy.length, insertIdx));
+    copy.splice(safeIdx, 0, newItem);
+    state.focusedStep2Id = newItem.id;
+    reorderWorkingItems(copy);
+    renderStep2();
+    scheduleDraftSave();
+    focusAndRevealStep2Row(newItem.id, '[data-field="remarks"]', true);
+    toast("明細行を追加しました（Alt+Enter で直下に追加できます）", "success");
+  }
+
+  function autoMoveRowByDate(itemId, focusSelector = null) {
+    const idx = state.workingItems.findIndex((w) => w.id === itemId);
+    if (idx < 0) return;
+    const item = state.workingItems[idx];
+    const key = item.datetime_display || item.date || "";
+    const copy = [...state.workingItems];
+    copy.splice(idx, 1);
+
+    let insertAt = copy.findIndex((w) => (w.datetime_display || w.date || "") > key);
+    if (insertAt === -1) insertAt = copy.length;
+    if (insertAt === idx) return;
+
+    copy.splice(insertAt, 0, item);
+    state.focusedStep2Id = itemId;
+    reorderWorkingItems(copy);
+    renderStep2();
+    scheduleDraftSave();
+
+    const newActiveNo = getActiveItems().findIndex((w) => w.id === itemId) + 1;
+    focusAndRevealStep2Row(itemId, focusSelector, true);
+    if (newActiveNo > 0) {
+      toast(`日付順の位置（No.${newActiveNo}）へ移動しました`);
+    }
+  }
+
+  // ---------- AI Agent Copy Helpers ----------
+  function formatExpenseItemLine(item, no, statusLabel = "") {
+    const dt = item.datetime_display || item.date || "";
+    const kind = item.receipt_type === "electronic" ? "電子" : item.receipt_type === "paper" ? "紙" : "無";
+    const parts = [
+      `No.${no}`,
+      `日時: ${dt}`,
+      `内容: ${item.category || "-"}`,
+      `支払先: ${item.payee || "-"}`,
+      item.location ? `仕訳帳の場所: ${item.location}` : "",
+      item.remarks ? `備考: ${item.remarks}` : "",
+      `金額: ${fmtYen(item.amount)}`,
+      item.credit ? `支払方法: ${item.credit}` : "",
+      `証憑種別: ${kind}`,
+      statusLabel ? `状態: ${statusLabel}` : "",
+    ].filter(Boolean);
+    return parts.join(" | ");
+  }
+
+  async function copyTextToClipboard(text, successMsg) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(successMsg, "success");
+    } catch {
+      toast("クリップボードへのコピーに失敗しました", "error");
+    }
+  }
+
+  function copyExpenseTableForAI(onlyUnlinked = false) {
+    const active = getActiveItems();
+    const linkedMap = getLinkedNosMap();
+    const lines = [];
+    active.forEach((item, idx) => {
+      const no = idx + 1;
+      const isPaper = item.has_receipt === "有" && item.receipt_type === "paper";
+      const isNone = item.has_receipt === "無" || item.receipt_type === "none";
+      const links = linkedMap.get(no) || [];
+      let status = "未紐づけ";
+      if (isNone) status = "不要";
+      else if (isPaper) status = "紙";
+      else if (links.length >= 1) status = "画像済";
+
+      if (onlyUnlinked && status !== "未紐づけ") return;
+      lines.push(formatExpenseItemLine(item, no, status));
+    });
+
+    if (!lines.length) {
+      toast(onlyUnlinked ? "未紐づけの明細はありません" : "コピーする明細がありません");
+      return;
+    }
+    const header = onlyUnlinked
+      ? `【未紐づけ領収書リスト（${lines.length}件）】`
+      : `【経費明細一覧（${lines.length}件）】`;
+    copyTextToClipboard(`${header}\n${lines.join("\n")}`, `${lines.length} 件の明細をコピーしました`);
   }
 
   function renderStep2() {
@@ -1020,9 +1142,10 @@
     tbody.innerHTML = visibleEntries
       .map(({ item, idx }) => {
         const isEx = Boolean(item.excluded);
+        const myNo = isEx ? 0 : ++activeSeq;
         const noCell = isEx
           ? `<span class="badge badge-neutral">除外済</span>`
-          : `<span class="drag-handle" title="ドラッグして並び替え（キーボードは Alt+↑/↓）">⋮⋮</span><strong>${++activeSeq}</strong>`;
+          : `<span class="drag-handle" title="ドラッグして並び替え（キーボードは Alt+↑/↓）">⋮⋮</span><strong>${myNo}</strong>`;
 
         const confBadge =
           item.confidence === "learned" || item.confidence === "rule"
@@ -1051,16 +1174,21 @@
         const remarksChanged = Boolean(item.summary && item.remarks !== item.summary);
 
         const isMod = state.modifiedIds.has(item.id);
+        const isActive = !isEx && state.focusedStep2Id === item.id;
         const dis = isEx ? "disabled" : "";
 
         const actionButtons = isEx
           ? `<button class="btn btn-secondary btn-sm" data-restore-row="${esc(item.id)}" title="この行を精算対象に戻す">↩ 復元</button>`
           : `<button class="btn ${isMod ? "btn-primary" : "btn-ghost"} btn-sm" data-learn-row="${esc(item.id)}" title="場所・摘要 → 内容・支払先・備考・種別を学習辞書に保存">💾 学習</button>
+             <button class="btn btn-secondary btn-sm" data-insert-below="${idx}" title="この行の直下に手動行を追加（Alt+Enter）">＋</button>
+             <button class="btn btn-secondary btn-sm" data-copy-step2-row="${myNo}" title="この行の内容をコピー">📋</button>
              <button class="btn btn-danger btn-sm" data-exclude-row="${esc(item.id)}" title="この行を精算対象から除外する">🗑</button>`;
 
+        // Column order: No. -> 推定状態 -> 日時 -> 備考 -> 内容 -> 支払先 -> 証票 -> 種別 -> 金額 -> 操作
         return `
-          <tr data-item-id="${esc(item.id)}" data-index="${idx}" class="${isEx ? "row-excluded" : ""}">
+          <tr data-item-id="${esc(item.id)}" data-index="${idx}" class="${isEx ? "row-excluded" : ""} ${isActive ? "row-active" : ""}">
             <td class="drag-cell">${noCell}</td>
+            <td>${confBadge}</td>
             <td>
               <div class="date-cell-wrap">
                 <input type="text" data-field="datetime_display" value="${esc(dtDisplay)}" placeholder="2026-10-18 08:30" ${dis} />
@@ -1068,7 +1196,11 @@
               </div>
               <div class="source-diff ${dateChanged ? "changed" : ""}" data-diff="date">${esc(dateNote)}</div>
             </td>
-            <td>${confBadge}</td>
+            <td>
+              <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" ${dis} />
+              <div class="source-diff ${remarksChanged ? "changed" : ""}" data-diff="remarks">${esc(remarksNote)}</div>
+              ${isEx ? "" : `<div class="cal-chips" data-cal-chips>${renderCalChipsHTML(item.date)}</div>`}
+            </td>
             <td>
               <input type="text" list="category-datalist" data-field="category" value="${esc(item.category)}" placeholder="出張旅費 等" ${dis} />
               ${catNote ? `<div class="source-diff">${esc(catNote)}</div>` : ""}
@@ -1092,11 +1224,6 @@
               ${creditNote ? `<div class="source-diff">${esc(creditNote)}</div>` : ""}
             </td>
             <td><input type="number" data-field="amount" value="${Number(item.amount || 0)}" style="text-align:right;" ${dis} /></td>
-            <td>
-              <input type="text" data-field="remarks" value="${esc(item.remarks)}" placeholder="駅名・補足" ${dis} />
-              <div class="source-diff ${remarksChanged ? "changed" : ""}" data-diff="remarks">${esc(remarksNote)}</div>
-              ${isEx ? "" : `<div class="cal-chips" data-cal-chips>${renderCalChipsHTML(item.date)}</div>`}
-            </td>
             <td class="action-cell">
               <div class="action-cell-inner">${actionButtons}</div>
             </td>
@@ -1117,12 +1244,34 @@
         return;
       }
 
+      // Highlight active row on focus so cursor position is always unmistakably visible
+      tr.addEventListener("focusin", () => {
+        state.focusedStep2Id = id;
+        tbody.querySelectorAll("tr.row-active").forEach((r) => {
+          if (r !== tr) r.classList.remove("row-active");
+        });
+        tr.classList.add("row-active");
+      });
+
       const excludeBtn = tr.querySelector("[data-exclude-row]");
       if (excludeBtn) {
         excludeBtn.onclick = () => toggleItemExcluded(id, true);
       }
 
-      // Alt + ArrowUp / ArrowDown from ANY input inside the row moves the row while keeping focus & scroll!
+      const insertBelowBtn = tr.querySelector("[data-insert-below]");
+      if (insertBelowBtn) {
+        insertBelowBtn.onclick = () => insertManualRowAt(idx + 1, item.date);
+      }
+
+      const copyRowBtn = tr.querySelector("[data-copy-step2-row]");
+      if (copyRowBtn) {
+        copyRowBtn.onclick = () => {
+          const no = Number(copyRowBtn.dataset.copyStep2Row);
+          copyTextToClipboard(formatExpenseItemLine(item, no), `No.${no} の内容をコピーしました`);
+        };
+      }
+
+      // Keyboard shortcuts: Alt+↑/↓ move row, Alt+Enter insert below, Alt+Shift+Enter insert above
       tr.querySelectorAll("[data-field]").forEach((input) => {
         input.addEventListener("keydown", (e) => {
           if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
@@ -1140,6 +1289,9 @@
               item[field] = field === "amount" ? Number(input.value || 0) : input.value;
             }
             moveWorkingItem(idx, e.key === "ArrowUp" ? -1 : 1, `[data-field="${field}"]`);
+          } else if (e.altKey && e.key === "Enter") {
+            e.preventDefault();
+            insertManualRowAt(e.shiftKey ? idx : idx + 1, item.date);
           }
         });
       });
@@ -1174,6 +1326,14 @@
               updateRowCalChips(tr, item.date);
             } else if (state.config.google_calendar_ical_url && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
               loadCalendarEventsForWorkingItems(false);
+            }
+
+            state.modifiedIds.add(id);
+            scheduleDraftSave();
+
+            if ($("toggle-auto-move-date")?.checked) {
+              autoMoveRowByDate(id, '[data-field="remarks"]');
+              return;
             }
           } else {
             item[field] = field === "amount" ? Number(input.value || 0) : input.value;
@@ -1330,13 +1490,71 @@
     return map;
   }
 
+  function updateLinkButtonsState() {
+    const canLink = Boolean(state.activeImage);
+    const label = state.editingLinkId ? "💾 紐づけを更新する" : "🔗 選択中の証憑に紐づける";
+    ["btn-link-image", "btn-link-image-top"].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.disabled = !canLink;
+      btn.textContent = label;
+    });
+
+    const banner = $("edit-link-banner");
+    if (!banner) return;
+    if (!state.editingLinkId) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const link = state.receiptLinks.find((l) => l.id === state.editingLinkId);
+    if (!link) {
+      state.editingLinkId = null;
+      banner.classList.add("hidden");
+      return;
+    }
+    banner.classList.remove("hidden");
+    banner.innerHTML = `
+      <div><strong>✏️ 紐づけ編集中：</strong> ${esc(link.filename)} — 左のチェックを増減して「💾 紐づけを更新する」を押してください</div>
+      <button type="button" id="btn-cancel-edit-link" class="btn btn-secondary btn-sm">編集キャンセル</button>
+    `;
+    const cancelBtn = $("btn-cancel-edit-link");
+    if (cancelBtn) cancelBtn.onclick = cancelEditingLink;
+  }
+
+  function startEditingLink(link) {
+    state.editingLinkId = link.id;
+    state.checkedItemNos = new Set(link.item_nos);
+    selectActiveImage(
+      {
+        id: link.image_id,
+        url: link.image_url,
+        filename: link.filename,
+      },
+      null
+    );
+    renderStep3Items();
+    renderReceiptLinks();
+    updateLinkButtonsState();
+    const step3El = $("step-3");
+    if (step3El) step3El.scrollIntoView({ behavior: "smooth", block: "start" });
+    toast(`紐づけ編集モード：チェックを変更して「💾 紐づけを更新する」を押してください`);
+  }
+
+  function cancelEditingLink() {
+    state.editingLinkId = null;
+    state.checkedItemNos.clear();
+    renderStep3Items();
+    renderReceiptLinks();
+    updateLinkButtonsState();
+  }
+
   function renderStep3Items() {
     const tbody = $("step3-items-tbody");
     const linkedMap = getLinkedNosMap();
     const activeItems = getActiveItems();
 
     if (!activeItems.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">明細がありません。Step 1〜2 を完了してください。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">明細がありません。Step 1〜2 を完了してください。</td></tr>`;
       return;
     }
 
@@ -1349,14 +1567,32 @@
         const links = linkedMap.get(no) || [];
 
         let statusBadge = `<span class="badge badge-warn">未紐づけ</span>`;
-        if (isNone) statusBadge = `<span class="badge badge-neutral">不要(無)</span>`;
-        else if (isPaper && links.length > 0) statusBadge = `<span class="badge badge-danger">重複注意</span>`;
-        else if (isPaper) statusBadge = `<span class="badge badge-info">紙（自動登録）</span>`;
-        else if (links.length > 1) statusBadge = `<span class="badge badge-danger">重複(${links.length})</span>`;
-        else if (links.length === 1) statusBadge = `<span class="badge badge-success">画像済</span>`;
+        let statusText = "未紐づけ";
+        let isDone = false;
+        if (isNone) {
+          statusBadge = `<span class="badge badge-neutral">不要(無)</span>`;
+          statusText = "不要";
+          isDone = true;
+        } else if (isPaper && links.length > 0) {
+          statusBadge = `<span class="badge badge-danger">重複注意</span>`;
+          statusText = "重複注意";
+        } else if (isPaper) {
+          statusBadge = `<span class="badge badge-info">紙（自動）</span>`;
+          statusText = "紙";
+          isDone = true;
+        } else if (links.length > 1) {
+          statusBadge = `<span class="badge badge-danger">重複(${links.length})</span>`;
+          statusText = "重複";
+        } else if (links.length === 1) {
+          statusBadge = `<span class="badge badge-success">画像済</span>`;
+          statusText = "画像済";
+          isDone = true;
+        }
+
+        const rowClass = checked ? "row-checked" : isDone ? "row-done" : "";
 
         return `
-          <tr>
+          <tr class="${rowClass}">
             <td>
               <input type="checkbox" data-check-no="${no}" ${checked ? "checked" : ""} ${isPaper || isNone ? "disabled" : ""} />
             </td>
@@ -1364,6 +1600,7 @@
             <td style="white-space:nowrap;font-size:12px;">${esc(item.datetime_display || item.date)}</td>
             <td>
               <div><strong>${esc(item.payee)}</strong></div>
+              ${item.location ? `<div class="source-diff">場所: ${esc(item.location)}</div>` : ""}
               <div class="hint">${esc(item.remarks || item.category)}</div>
             </td>
             <td class="num">${fmtYen(item.amount)}</td>
@@ -1375,6 +1612,7 @@
               </select>
             </td>
             <td>${statusBadge}</td>
+            <td><button type="button" class="btn btn-ghost btn-sm" data-copy-step3-row="${no}" data-status-text="${esc(statusText)}" title="この行の内容をコピー">📋</button></td>
           </tr>
         `;
       })
@@ -1385,7 +1623,19 @@
         const no = Number(cb.dataset.checkNo);
         if (cb.checked) state.checkedItemNos.add(no);
         else state.checkedItemNos.delete(no);
-        updateCheckedItemsSummary();
+        renderStep3Items();
+      };
+    });
+
+    tbody.querySelectorAll("[data-copy-step3-row]").forEach((btn) => {
+      btn.onclick = () => {
+        const no = Number(btn.dataset.copyStep3Row);
+        const item = activeItems[no - 1];
+        if (!item) return;
+        copyTextToClipboard(
+          formatExpenseItemLine(item, no, btn.dataset.statusText || ""),
+          `No.${no} の内容をコピーしました`
+        );
       };
     });
 
@@ -1401,10 +1651,12 @@
         }
         renderStep3Items();
         renderReceiptLinks();
+        scheduleDraftSave();
       };
     });
 
     updateCheckedItemsSummary();
+    updateLinkButtonsState();
   }
 
   function updateCheckedItemsSummary() {
@@ -1682,7 +1934,7 @@
     placeholder.classList.add("hidden");
     $("active-img-name").textContent = img.filename;
     $("btn-open-crop").disabled = false;
-    $("btn-link-image").disabled = false;
+    updateLinkButtonsState();
     applyViewerZoom();
 
     // Render multi-page PDF switcher pills if applicable
@@ -1736,6 +1988,27 @@
       toast("左の明細表から紐づける行にチェックを入れてください", "error");
       return;
     }
+
+    if (state.editingLinkId) {
+      const target = state.receiptLinks.find((l) => l.id === state.editingLinkId);
+      if (target) {
+        target.image_id = state.activeImage.id;
+        target.image_url = state.activeImage.url;
+        target.filename = state.activeImage.filename;
+        target.item_nos = nos;
+      }
+      state.editingLinkId = null;
+      state.checkedItemNos.clear();
+      renderStep3Items();
+      renderReceiptLinks();
+      renderCloudGallery(state.cloudImages);
+      renderGallery("upload-gallery", state.uploadedImages);
+      updateLinkButtonsState();
+      scheduleDraftSave();
+      toast(`紐づけを No. ${nos.join(", ")} に更新しました`, "success");
+      return;
+    }
+
     state.receiptLinks.push({
       id: `link_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
       image_id: state.activeImage.id,
@@ -1748,6 +2021,7 @@
     renderReceiptLinks();
     renderCloudGallery(state.cloudImages);
     renderGallery("upload-gallery", state.uploadedImages);
+    updateLinkButtonsState();
     scheduleDraftSave();
     toast(`No. ${nos.join(", ")} に証憑を紐づけました`, "success");
   }
@@ -1772,12 +2046,13 @@
     const cards = sortedLinks.map((link, idx) => {
       const rid = `E-${String(idx + 1).padStart(2, "0")}`;
       const nos = [...link.item_nos].sort((a, b) => a - b);
+      const isEditing = state.editingLinkId === link.id;
       const refNote =
         nos.length > 1
-          ? `No.${nos[0]} に画像添付、No.${nos.slice(1).join(", ")} は「${rid}参照」行として 1行1明細 で出力`
-          : `No.${nos[0]} に画像添付（1行1明細）`;
+          ? `No.${nos[0]} に証憑添付、No.${nos.slice(1).join(", ")} は「${rid}参照」行として 1行1明細 で出力`
+          : `No.${nos[0]} に証憑添付（1行1明細）`;
       return `
-      <div class="link-card">
+      <div class="link-card clickable ${isEditing ? "editing" : ""}" data-edit-link="${esc(link.id)}" title="クリックして紐づけ明細を再編集">
         <img src="${esc(link.image_url)}" alt="${esc(link.filename)}" />
         <div class="link-card-body">
           <div class="no-pills">
@@ -1787,7 +2062,10 @@
           <div class="thumb-name" title="${esc(link.filename)}">${esc(link.filename)}</div>
           <div class="source-diff">${esc(refNote)}</div>
         </div>
-        <button class="btn btn-danger btn-sm" data-remove-link="${esc(link.id)}">解除</button>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <button type="button" class="btn btn-secondary btn-sm" data-edit-link-btn="${esc(link.id)}">✏️ 編集</button>
+          <button type="button" class="btn btn-danger btn-sm" data-remove-link="${esc(link.id)}">解除</button>
+        </div>
       </div>
     `;
     });
@@ -1801,20 +2079,33 @@
               <span class="badge badge-neutral">P-01〜P-${String(paperCount).padStart(2, "0")}</span>
               ${paperNos.map((n) => `<span class="badge badge-neutral">No.${n}</span>`).join("")}
             </div>
-            <div class="hint">電子証憑の後ろに 1行1明細 で「紙」と出力されます</div>
+            <div class="hint">電子証憑の後ろに 1行1明細 で「紙」（貼付用の広い枠）で出力されます</div>
           </div>
         </div>
       `);
     }
 
     container.innerHTML = cards.join("");
+    container.querySelectorAll("[data-edit-link]").forEach((card) => {
+      card.onclick = (e) => {
+        if (e.target.closest("[data-remove-link]")) return;
+        const link = state.receiptLinks.find((l) => l.id === card.dataset.editLink);
+        if (link) startEditingLink(link);
+      };
+    });
     container.querySelectorAll("[data-remove-link]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (state.editingLinkId === btn.dataset.removeLink) {
+          state.editingLinkId = null;
+          state.checkedItemNos.clear();
+        }
         state.receiptLinks = state.receiptLinks.filter((l) => l.id !== btn.dataset.removeLink);
         renderStep3Items();
         renderReceiptLinks();
         renderCloudGallery(state.cloudImages);
         renderGallery("upload-gallery", state.uploadedImages);
+        updateLinkButtonsState();
         scheduleDraftSave();
       };
     });
@@ -2317,34 +2608,25 @@
       scheduleDraftSave();
       toast("日時昇順に並び替えました（同日内の順序は維持されています）", "success");
     };
+    $("btn-copy-step2-all").onclick = () => copyExpenseTableForAI(false);
     $("btn-learn-all-modified").onclick = learnAllModified;
     $("btn-add-manual-row").onclick = () => {
-      const today = todayISO();
-      state.workingItems.push({
-        id: `manual_${Date.now()}`,
-        is_manual: true,
-        excluded: false,
-        date: today,
-        datetime_display: today,
-        datetime_iso: `${today}T00:00`,
-        location: "",
-        summary: "",
-        category: "出張旅費",
-        payee: "",
-        remarks: "",
-        has_receipt: "有",
-        receipt_type: "paper",
-        amount: 0,
-        confidence: "unknown",
-        match_reason: "手動追加",
-      });
-      renderStep2();
-      scheduleDraftSave();
+      if (state.focusedStep2Id) {
+        const idx = state.workingItems.findIndex((w) => w.id === state.focusedStep2Id);
+        if (idx >= 0) {
+          insertManualRowAt(idx + 1, state.workingItems[idx].date);
+          return;
+        }
+      }
+      insertManualRowAt(state.workingItems.length, todayISO());
     };
 
     // Step 3
     $("btn-save-draft").onclick = () => saveDraftNow(false);
     $("btn-reset-draft").onclick = resetDraftSession;
+    $("btn-link-image-top").onclick = linkActiveImage;
+    $("btn-copy-step3-all").onclick = () => copyExpenseTableForAI(false);
+    $("btn-copy-step3-unlinked").onclick = () => copyExpenseTableForAI(true);
     $("btn-open-od-receipt-folder").onclick = () => {
       if (state.cloudFolderWebUrl) {
         window.open(state.cloudFolderWebUrl, "_blank", "noopener");

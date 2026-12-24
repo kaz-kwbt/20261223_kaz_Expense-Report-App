@@ -176,20 +176,25 @@
     <!-- ==================== STEP 2 ==================== -->
     <section id="step-2" class="step-panel">
       <div class="card">
-        <div class="card-header">
+        <div class="card-header step2-sticky-header">
           <div>
             <h2>科目・支払先・備考の確認と学習辞書への登録</h2>
-            <p class="hint"><code>Alt + ↑ / ↓</code>（入力中でもOK・画面自動追従）または左端の <code>⋮⋮</code> ドラッグで並び替えできます。日時は全角入力（例：<code>１０／１８</code>、<code>１０／１８　８：３０</code>）にも対応しています。</p>
+            <p class="hint"><code>Alt + ↑ / ↓</code> で並び替え、<code>Alt + Enter</code> で直下に行追加（<code>Alt+Shift+Enter</code> で直上）。日時は全角入力（<code>１０／１８</code> 等）対応。</p>
           </div>
           <div class="toolbar-inline" style="align-items:center;">
             <label class="toggle-excluded">
               <input id="toggle-show-excluded" type="checkbox" checked />
-              <span>除外済を表示（<span id="excluded-count">0</span> 件）</span>
+              <span>除外済（<span id="excluded-count">0</span>）</span>
             </label>
-            <button id="btn-refresh-ical" class="btn btn-ghost btn-sm" title="Google カレンダー非公開 iCal から予定を再取得">🗓️ カレンダー予定取得</button>
-            <button id="btn-sort-step2-date" class="btn btn-secondary btn-sm" title="乗車日などに変更した日付で昇順に並び替えます（同日内の順番は維持）">📅 日付順に並べ替え</button>
-            <button id="btn-add-manual-row" class="btn btn-secondary btn-sm">＋ 明細を手動追加</button>
-            <button id="btn-learn-all-modified" class="btn btn-primary btn-sm">💾 変更行をまとめて学習保存</button>
+            <label class="toggle-excluded" title="ONにすると、日時を修正して確定したときに一度だけ日付順の位置へ自動移動します">
+              <input id="toggle-auto-move-date" type="checkbox" />
+              <span>日付変更時に自動移動</span>
+            </label>
+            <button id="btn-refresh-ical" class="btn btn-ghost btn-sm" title="Google カレンダー非公開 iCal から予定を再取得">🗓️ 予定取得</button>
+            <button id="btn-sort-step2-date" class="btn btn-secondary btn-sm" title="日時昇順に並び替えます（同日内の順番は維持）">📅 日付順</button>
+            <button id="btn-copy-step2-all" class="btn btn-secondary btn-sm" title="全明細を AI エージェント貼り付け用にコピー">📋 全明細コピー</button>
+            <button id="btn-add-manual-row" class="btn btn-secondary btn-sm" title="選択中行の直下（未選択時は末尾）に行を追加">＋ 行追加</button>
+            <button id="btn-learn-all-modified" class="btn btn-primary btn-sm">💾 変更行を学習</button>
           </div>
         </div>
 
@@ -199,16 +204,16 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width: 62px;">No.</th>
-                <th style="width: 176px;">日時（全角可）</th>
-                <th style="width: 86px;">推定状態</th>
-                <th style="width: 145px;">内容（科目）</th>
-                <th style="width: 195px;">支払先</th>
-                <th style="width: 66px;">証票</th>
-                <th style="width: 110px;">領収書種別</th>
-                <th style="width: 98px;" class="num">金額</th>
+                <th style="width: 58px;">No.</th>
+                <th style="width: 82px;">推定状態</th>
+                <th style="width: 174px;">日時（全角可）</th>
                 <th style="width: 195px;">備考</th>
-                <th style="width: 142px;">操作</th>
+                <th style="width: 140px;">内容（科目）</th>
+                <th style="width: 185px;">支払先</th>
+                <th style="width: 64px;">証票</th>
+                <th style="width: 108px;">領収書種別</th>
+                <th style="width: 96px;" class="num">金額</th>
+                <th style="width: 178px;">操作</th>
               </tr>
             </thead>
             <tbody id="step2-tbody">
@@ -234,21 +239,30 @@
           <div class="card-header">
             <div>
               <h2>明細一覧（右の証憑を見ながらチェック）</h2>
-              <p class="hint">複数行を1枚の証憑（ICOCA履歴等）にまとめる場合は複数チェックして右の「紐づける」を押します。</p>
+              <p class="hint">下段の紐づけカードをクリックすると、チェック内容をそのまま再編集できます。</p>
             </div>
-            <button id="btn-clear-item-selection" class="btn btn-ghost btn-sm">チェック解除</button>
+            <div class="toolbar-inline">
+              <button id="btn-link-image-top" class="btn btn-primary btn-sm" disabled>🔗 選択中の証憑に紐づける</button>
+              <button id="btn-clear-item-selection" class="btn btn-ghost btn-sm">チェック解除</button>
+              <button id="btn-copy-step3-unlinked" class="btn btn-secondary btn-sm" title="未紐づけ明細を AI エージェント用にコピー">📋 未紐づけコピー</button>
+              <button id="btn-copy-step3-all" class="btn btn-secondary btn-sm" title="全明細を AI エージェント用にコピー">📋 全明細コピー</button>
+            </div>
           </div>
+
+          <div id="edit-link-banner" class="edit-link-banner hidden"></div>
+
           <div class="table-wrap step3-items-scroll">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="width: 34px;">選択</th>
-                  <th style="width: 40px;">No.</th>
-                  <th style="width: 112px;">日時</th>
-                  <th>支払先 / 備考</th>
-                  <th style="width: 80px;" class="num">金額</th>
-                  <th style="width: 104px;">種別切替</th>
-                  <th style="width: 88px;">状態</th>
+                  <th style="width: 32px;">選択</th>
+                  <th style="width: 38px;">No.</th>
+                  <th style="width: 108px;">日時</th>
+                  <th>支払先 / 仕訳帳の場所 / 備考</th>
+                  <th style="width: 78px;" class="num">金額</th>
+                  <th style="width: 96px;">種別切替</th>
+                  <th style="width: 84px;">状態</th>
+                  <th style="width: 38px;">📋</th>
                 </tr>
               </thead>
               <tbody id="step3-items-tbody"></tbody>
@@ -322,7 +336,7 @@
 
       <div class="card">
         <div class="card-header">
-          <h2>Sheet2 登録予定リスト（電子画像 ＆ 紙領収書）</h2>
+          <h2>Sheet2 登録予定リスト（クリックして紐づけを再編集できます）</h2>
           <span id="sheet2-summary-badge" class="badge badge-info">0 件</span>
         </div>
         <div id="receipt-links-list" class="links-grid"></div>
