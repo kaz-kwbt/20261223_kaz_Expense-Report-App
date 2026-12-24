@@ -327,6 +327,38 @@ def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> 
     }
 
 
+def resolve_non_overwriting_filename(
+    client_id: str,
+    tenant_id: str,
+    remote_folder: str,
+    base_filename: str,
+) -> tuple[str, bool]:
+    """Check actual files in the OneDrive destination folder and only add _2, _3 if base_filename exists there."""
+    existing_lower: set[str] = set()
+    try:
+        listing = list_children(client_id, tenant_id, remote_folder)
+        existing_lower = {
+            e["name"].lower() for e in listing.get("entries", []) if not e.get("is_folder")
+        }
+    except FileNotFoundError:
+        # Destination folder does not exist yet -> base_filename is guaranteed free
+        return base_filename, False
+    except Exception:
+        # On transient list error, let Graph conflictBehavior=rename handle collisions safely
+        return base_filename, False
+
+    if base_filename.lower() not in existing_lower:
+        return base_filename, False
+
+    p = Path(base_filename)
+    counter = 2
+    while True:
+        candidate = f"{p.stem}_{counter}{p.suffix}"
+        if candidate.lower() not in existing_lower:
+            return candidate, True
+        counter += 1
+
+
 def upload_file_bytes(
     client_id: str,
     tenant_id: str,

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import main as main_mod
+from app import onedrive as onedrive_mod
 from app import receipts as receipts_mod
 from app import rules as rules_mod
 from app.calendar_ics import parse_ics_events
@@ -275,7 +276,7 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.9.0"
+    assert r_meta.json()["version"] == "0.9.1"
     assert "ledger_path" not in r_meta.json()["config"]
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]
@@ -443,3 +444,31 @@ def test_auto_trim_and_restore_original(tmp_path: Path, monkeypatch) -> None:
     assert retrimmed["auto_trimmed"] is True
     assert 220 <= retrimmed["width"] < 300
     assert 320 <= retrimmed["height"] < 400
+
+
+def test_onedrive_filename_checks_actual_destination_folder(monkeypatch) -> None:
+    # Case 1: Destination folder does NOT contain base filename -> returns base filename (no _2!)
+    monkeypatch.setattr(
+        onedrive_mod,
+        "list_children",
+        lambda cid, tid, folder: {"entries": [{"name": "20261111_川端_経費精算書.xlsx", "is_folder": False}]},
+    )
+    name, renamed = onedrive_mod.resolve_non_overwriting_filename(
+        "cid", "common", "Documents/経費精算", "20261224_川端_経費精算書.xlsx"
+    )
+    assert name == "20261224_川端_経費精算書.xlsx"
+    assert renamed is False
+
+    # Case 2: Destination folder DOES contain base filename -> returns _2
+    monkeypatch.setattr(
+        onedrive_mod,
+        "list_children",
+        lambda cid, tid, folder: {
+            "entries": [{"name": "20261224_川端_経費精算書.xlsx", "is_folder": False}]
+        },
+    )
+    name2, renamed2 = onedrive_mod.resolve_non_overwriting_filename(
+        "cid", "common", "Documents/経費精算", "20261224_川端_経費精算書.xlsx"
+    )
+    assert name2 == "20261224_川端_経費精算書_2.xlsx"
+    assert renamed2 is True

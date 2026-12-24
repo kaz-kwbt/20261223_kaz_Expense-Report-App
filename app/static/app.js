@@ -1,5 +1,5 @@
 (() => {
-  const FRONTEND_VERSION = "0.9.0";
+  const FRONTEND_VERSION = "0.9.1";
 
   const state = {
     version: FRONTEND_VERSION,

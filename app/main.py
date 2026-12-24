@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.calendar_ics import fetch_calendar_events
 from app.config import DATA_DIR, DEFAULT_OUTPUT_DIR, load_config, save_config
-from app.exporter import export_expense_report
+from app.exporter import _parse_date, build_output_filename, export_expense_report
 from app.ledger import (
     extract_last_expense_date_from_bytes,
     read_ledger_bytes,
@@ -608,17 +608,47 @@ def _find_latest_onedrive_template(cfg: dict[str, Any]) -> tuple[bytes | None, s
 
 @app.post("/api/export")
 def export_endpoint(req: ExportRequest) -> dict[str, Any]:
+    from datetime import date
+
     cfg = load_config()
     if not req.items:
         raise HTTPException(status_code=400, detail="出力対象の明細が 0 件です")
 
     tpl_bytes, tpl_label = _find_latest_onedrive_template(cfg)
+    creator = req.creator_name or cfg.get("creator_name", "川端")
+    create_date = _parse_date(req.creation_date) or date.today()
+    base_filename = build_output_filename(creator, create_date)
+
+    od_client_id = (cfg.get("onedrive_client_id") or "").strip()
+    od_tenant_id = cfg.get("onedrive_tenant_id", "common")
+    od_folder = (
+        req.onedrive_output_dir
+        or cfg.get("onedrive_output_dir")
+        or cfg.get("onedrive_reports_dir")
+        or ""
+    ).strip()
+    od_signed_in = bool(
+        req.upload_to_onedrive
+        and od_client_id
+        and onedrive.acquire_access_token_silent(od_client_id, od_tenant_id)
+    )
+
+    # Check the ACTUAL OneDrive destination folder (not stale local staging files!)
+    chosen_filename = base_filename
+    renamed_for_od = False
+    if od_signed_in:
+        chosen_filename, renamed_for_od = onedrive.resolve_non_overwriting_filename(
+            od_client_id,
+            od_tenant_id,
+            od_folder,
+            base_filename,
+        )
 
     try:
         result = export_expense_report(
             items=req.items,
             receipt_links=req.receipt_links,
-            creator_name=req.creator_name or cfg.get("creator_name", "川端"),
+            creator_name=creator,
             applicant_name=req.applicant_name or cfg.get("applicant_name", "冯熙"),
             department=req.department or cfg.get("department", "天山アルテック大阪事務所"),
             application_date=req.application_date,
@@ -627,27 +657,24 @@ def export_endpoint(req: ExportRequest) -> dict[str, Any]:
             template_label=tpl_label,
             screenshot_dir="",
             output_dir="",
+            target_filename=chosen_filename,
+            overwrite_local_staging=True,
         )
-        if req.upload_to_onedrive:
-            od_folder = (
-                req.onedrive_output_dir
-                or cfg.get("onedrive_output_dir")
-                or cfg.get("onedrive_reports_dir")
-                or ""
-            ).strip()
-            if cfg.get("onedrive_client_id") and onedrive.acquire_access_token_silent(
-                cfg.get("onedrive_client_id", ""),
-                cfg.get("onedrive_tenant_id", "common"),
-            ):
-                out_bytes = Path(result["output_path"]).read_bytes()
-                od_res = onedrive.upload_file_bytes(
-                    cfg.get("onedrive_client_id", ""),
-                    cfg.get("onedrive_tenant_id", "common"),
-                    od_folder,
-                    result["filename"],
-                    out_bytes,
-                )
-                result["onedrive_upload"] = od_res
+        result["renamed_to_avoid_overwrite"] = renamed_for_od
+
+        if od_signed_in:
+            out_bytes = Path(result["output_path"]).read_bytes()
+            od_res = onedrive.upload_file_bytes(
+                od_client_id,
+                od_tenant_id,
+                od_folder,
+                chosen_filename,
+                out_bytes,
+            )
+            result["onedrive_upload"] = od_res
+            actual_name = od_res.get("name", chosen_filename)
+            result["filename"] = actual_name
+            result["renamed_to_avoid_overwrite"] = actual_name != base_filename
         return result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Excel 出力に失敗しました: {exc}") from exc

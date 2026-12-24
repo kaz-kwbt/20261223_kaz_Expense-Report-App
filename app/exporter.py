@@ -522,6 +522,8 @@ def export_expense_report(
     template_label: str = "",
     screenshot_dir: str = "",
     output_dir: str = "",
+    target_filename: str | None = None,
+    overwrite_local_staging: bool = False,
 ) -> dict[str, Any]:
     """Generate the expense report Excel file without ever overwriting existing reports or templates."""
     app_date = _parse_date(application_date) or date.today()
@@ -556,7 +558,14 @@ def export_expense_report(
 
     target_dir = Path(output_dir) if output_dir else DEFAULT_OUTPUT_DIR
     base_filename = build_output_filename(creator_name, create_date)
-    out_path = resolve_non_overwriting_path(target_dir, base_filename)
+    desired_name = target_filename or base_filename
+
+    if overwrite_local_staging:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out_path = target_dir / desired_name
+    else:
+        out_path = resolve_non_overwriting_path(target_dir, desired_name)
+
     wb.save(out_path)
     wb.close()
     del _buffers
