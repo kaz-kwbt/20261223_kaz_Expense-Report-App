@@ -33,12 +33,46 @@ def _parse_date(val: str | date | datetime | None) -> date | None:
     s = str(val).strip()
     if not s:
         return None
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y"):
+    for fmt in (
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%m/%d/%Y",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+    ):
         try:
             return datetime.strptime(s, fmt).date()
         except ValueError:
             continue
     return None
+
+
+def _parse_datetime_or_date(val: str | date | datetime | None) -> datetime | date | None:
+    """Parse date or datetime string, preserving time in Excel cell value (displayed date-only via number_format)."""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val
+    if isinstance(val, date):
+        return val
+    s = str(val).strip()
+    if not s:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+    ):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return _parse_date(s)
 
 
 def _copy_cell_style(src, dst) -> None:
@@ -218,12 +252,17 @@ def _prepare_sheet1(
         for col in range(1, 8):
             ws.cell(r, col).value = None
 
-    # Write expense rows
+    # Write expense rows (preserve time in Excel serial value, display date-only via number_format)
     for idx, item in enumerate(items, start=1):
         r = start_row + idx - 1
-        d = _parse_date(item.get("date"))
+        dt_val = _parse_datetime_or_date(
+            item.get("datetime_display") or item.get("datetime_iso") or item.get("date")
+        )
         ws.cell(r, 1, idx)
-        ws.cell(r, 2, d if d else item.get("date", ""))
+        date_cell = ws.cell(r, 2, dt_val if dt_val else item.get("date", ""))
+        nf = str(date_cell.number_format or "")
+        if not nf or nf == "General" or "h" in nf.lower() or ":" in nf:
+            date_cell.number_format = "mm-dd-yy"
         ws.cell(r, 3, (item.get("category") or "").strip())
         ws.cell(r, 4, (item.get("payee") or "").strip())
         ws.cell(r, 5, (item.get("has_receipt") or "有").strip())
@@ -317,12 +356,14 @@ def _prepare_sheet2(
 
     def _write_meta_cells(row_idx: int, item_no: int, kind_label: str, receipt_id: str) -> None:
         item = item_by_no.get(item_no, {})
-        d = _parse_date(item.get("date"))
+        dt_val = _parse_datetime_or_date(
+            item.get("datetime_display") or item.get("datetime_iso") or item.get("date")
+        )
 
         c_no = ws2.cell(row_idx, 1, item_no)
         c_no.alignment = Alignment(horizontal="center", vertical="center")
 
-        c_date = ws2.cell(row_idx, 2, d if d else item.get("date", ""))
+        c_date = ws2.cell(row_idx, 2, dt_val if dt_val else item.get("date", ""))
         c_date.number_format = "yyyy/m/d"
         c_date.alignment = Alignment(horizontal="center", vertical="center")
 

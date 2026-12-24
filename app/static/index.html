@@ -38,6 +38,7 @@
   </nav>
 
   <main class="container">
+    <div id="version-mismatch-banner" class="info-banner hidden" style="background:#fef2f2;border-color:#fca5a5;color:#b91c1c;"></div>
     <div id="toast-area" class="toast-area"></div>
 
     <!-- ==================== STEP 1 ==================== -->
@@ -151,7 +152,7 @@
             <thead>
               <tr>
                 <th style="width: 44px;">対象</th>
-                <th style="width: 110px;">日付</th>
+                <th style="width: 140px;">日時</th>
                 <th>位置（店名・駅名）</th>
                 <th>摘要（交通機関・内容）</th>
                 <th style="width: 130px;">支払方法（贷方）</th>
@@ -178,7 +179,7 @@
         <div class="card-header">
           <div>
             <h2>科目・支払先・備考の確認と学習辞書への登録</h2>
-            <p class="hint"><code>Alt + ↑ / ↓</code>（入力中でもOK）、左端の <code>▲ ▼</code> ボタン（Tab→Space連打可）、または <code>⋮⋮</code> ドラッグで並び替えできます。日付横の 📅 でカレンダーを開けます。</p>
+            <p class="hint"><code>Alt + ↑ / ↓</code>（入力中でもOK・画面自動追従）または左端の <code>⋮⋮</code> ドラッグで並び替えできます。日時は全角入力（例：<code>１０／１８</code>、<code>１０／１８　８：３０</code>）にも対応しています。</p>
           </div>
           <div class="toolbar-inline" style="align-items:center;">
             <label class="toggle-excluded">
@@ -198,8 +199,8 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width: 96px;">No. / 順序</th>
-                <th style="width: 146px;">日付</th>
+                <th style="width: 62px;">No.</th>
+                <th style="width: 176px;">日時（全角可）</th>
                 <th style="width: 86px;">推定状態</th>
                 <th style="width: 145px;">内容（科目）</th>
                 <th style="width: 195px;">支払先</th>
@@ -243,7 +244,7 @@
                 <tr>
                   <th style="width: 34px;">選択</th>
                   <th style="width: 40px;">No.</th>
-                  <th style="width: 88px;">日付</th>
+                  <th style="width: 112px;">日時</th>
                   <th>支払先 / 備考</th>
                   <th style="width: 80px;" class="num">金額</th>
                   <th style="width: 104px;">種別切替</th>

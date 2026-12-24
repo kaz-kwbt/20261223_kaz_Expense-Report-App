@@ -1,6 +1,8 @@
 (() => {
+  const FRONTEND_VERSION = "0.7.0";
+
   const state = {
-    version: "0.6.0",
+    version: FRONTEND_VERSION,
     config: {},
     onedriveStatus: { configured: false, signed_in: false },
     rules: { categories: [], learned_rules: [] },
@@ -49,9 +51,127 @@
   function toast(msg, type = "info") {
     const div = document.createElement("div");
     div.className = `toast ${type}`;
-    div.textContent = msg;
+
+    const msgSpan = document.createElement("span");
+    msgSpan.className = "toast-msg";
+    msgSpan.textContent = msg;
+    div.appendChild(msgSpan);
+
+    if (type === "error") {
+      const actions = document.createElement("span");
+      actions.className = "toast-actions";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "toast-btn";
+      copyBtn.textContent = "📋 コピー";
+      copyBtn.onclick = async () => {
+        const report = `[ExpenseApp v${state.version} / Step ${state.currentStep}] ${msg}`;
+        try {
+          await navigator.clipboard.writeText(report);
+          copyBtn.textContent = "コピー済✓";
+        } catch {
+          copyBtn.textContent = "コピー失敗";
+        }
+      };
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "toast-btn";
+      closeBtn.textContent = "✕";
+      closeBtn.onclick = () => div.remove();
+
+      actions.appendChild(copyBtn);
+      actions.appendChild(closeBtn);
+      div.appendChild(actions);
+    }
+
     $("toast-area").appendChild(div);
-    setTimeout(() => div.remove(), 3500);
+    setTimeout(() => {
+      if (div.parentNode) div.remove();
+    }, type === "error" ? 12000 : 3500);
+  }
+
+  function toHalfWidth(str) {
+    return String(str ?? "")
+      .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .replace(/[／]/g, "/")
+      .replace(/[－ー―‐]/g, "-")
+      .replace(/[．。]/g, ".")
+      .replace(/[：]/g, ":")
+      .replace(/[　]/g, " ")
+      .trim();
+  }
+
+  function normalizeDateTimeInput(raw, fallbackIsoDate) {
+    const s = toHalfWidth(raw);
+    if (!s) return null;
+
+    const fallbackYear =
+      fallbackIsoDate && /^\d{4}/.test(fallbackIsoDate)
+        ? Number(fallbackIsoDate.slice(0, 4))
+        : new Date().getFullYear();
+
+    // Split optional time part (e.g. "2026/10/18 8:30" or "10/18 08:30")
+    const parts = s.split(/\s+/);
+    let datePart = parts[0];
+    let timePart = parts[1] || "";
+
+    // Also support ISO T separator "2026-10-18T08:30"
+    if (!timePart && datePart.includes("T")) {
+      const tSplit = datePart.split("T");
+      datePart = tSplit[0];
+      timePart = tSplit[1] || "";
+    }
+
+    let y = fallbackYear;
+    let m = 0;
+    let d = 0;
+
+    let mFull = datePart.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+    let mShort = datePart.match(/^(\d{1,2})[\/\-.](\d{1,2})$/);
+    let mDigits8 = datePart.match(/^(\d{4})(\d{2})(\d{2})$/);
+    let mDigits4 = datePart.match(/^(\d{2})(\d{2})$/);
+
+    if (mFull) {
+      y = Number(mFull[1]);
+      m = Number(mFull[2]);
+      d = Number(mFull[3]);
+    } else if (mShort) {
+      m = Number(mShort[1]);
+      d = Number(mShort[2]);
+    } else if (mDigits8) {
+      y = Number(mDigits8[1]);
+      m = Number(mDigits8[2]);
+      d = Number(mDigits8[3]);
+    } else if (mDigits4) {
+      m = Number(mDigits4[1]);
+      d = Number(mDigits4[2]);
+    } else {
+      return null;
+    }
+
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const isoDate = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+
+    let normTime = "";
+    if (timePart) {
+      const tm = timePart.match(/^(\d{1,2}):(\d{1,2})/);
+      if (tm) {
+        const hh = Number(tm[1]);
+        const mm = Number(tm[2]);
+        if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+          normTime = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+        }
+      }
+    }
+
+    return {
+      date: isoDate,
+      time: normTime,
+      datetime_display: normTime ? `${isoDate} ${normTime}` : isoDate,
+      datetime_iso: normTime ? `${isoDate}T${normTime}` : `${isoDate}T00:00`,
+    };
   }
 
   async function api(url, opts = {}) {
@@ -238,7 +358,9 @@
     if (state.workingItems.length === 0) {
       state.workingItems = state.ledgerItems.map((item) => ({
         ...item,
+        datetime_display: item.datetime_display || item.date,
         source_date: item.date,
+        source_datetime: item.datetime_display || item.date,
         excluded: !item.selected,
       }));
       return;
@@ -253,7 +375,13 @@
     const existingIds = new Set(updated.map((w) => w.id));
     state.ledgerItems.forEach((item) => {
       if (!existingIds.has(item.id)) {
-        updated.push({ ...item, source_date: item.date, excluded: !item.selected });
+        updated.push({
+          ...item,
+          datetime_display: item.datetime_display || item.date,
+          source_date: item.date,
+          source_datetime: item.datetime_display || item.date,
+          excluded: !item.selected,
+        });
       }
     });
     reorderWorkingItems(updated);
@@ -319,6 +447,15 @@
 
       $("version-badge").textContent = `v${state.version}`;
       updateDictCountPill(rules);
+
+      if (meta.version !== FRONTEND_VERSION) {
+        const warn = $("version-mismatch-banner");
+        warn.classList.remove("hidden");
+        warn.innerHTML = `
+          <div><strong>⚠️ サーバーが古いバージョン（v${esc(meta.version)}）のまま起動しています！</strong>（画面は v${FRONTEND_VERSION}）<br />
+          開いている黒いコマンド画面を閉じて <code>start.bat</code> を起動し直してからページを再読み込みしてください。</div>
+        `;
+      }
 
       applyConfigToUI(meta.config);
       renderOneDriveAuthUI();
@@ -690,7 +827,7 @@
         return `
           <tr class="${rowClass}">
             <td><input type="checkbox" data-toggle-ledger="${esc(item.id)}" ${item.selected ? "checked" : ""} /></td>
-            <td>${esc(item.date)}</td>
+            <td style="white-space:nowrap;">${esc(item.datetime_display || item.date)}</td>
             <td>${esc(item.location)}</td>
             <td>${esc(item.summary)}</td>
             <td><span class="badge badge-neutral">${esc(item.credit || "-")}</span></td>
@@ -846,17 +983,18 @@
     renderStep2();
     scheduleDraftSave();
 
-    // Restore keyboard focus right back to the moved row's same control (enables rapid Alt+↑/↓ or Space mashing!)
-    if (focusFieldOrAttr) {
+    // Keep keyboard focus AND smoothly keep the moved row centered in the viewport (never behind sticky header!)
+    requestAnimationFrame(() => {
       const movedRow = document.querySelector(`#step2-tbody tr[data-item-id="${CSS.escape(itemId)}"]`);
-      if (movedRow) {
+      if (!movedRow) return;
+      if (focusFieldOrAttr) {
         const el = movedRow.querySelector(focusFieldOrAttr);
         if (el) {
-          el.focus();
-          el.scrollIntoView({ block: "nearest" });
+          el.focus({ preventScroll: true });
         }
       }
-    }
+      movedRow.scrollIntoView({ block: "center", behavior: "auto" });
+    });
   }
 
   function renderStep2() {
@@ -879,18 +1017,12 @@
     }
 
     let activeSeq = 0;
-    const totalVisible = visibleEntries.length;
     tbody.innerHTML = visibleEntries
-      .map(({ item, idx }, vPos) => {
+      .map(({ item, idx }) => {
         const isEx = Boolean(item.excluded);
         const noCell = isEx
           ? `<span class="badge badge-neutral">除外済</span>`
-          : `<span class="drag-handle" title="ドラッグして並び替え">⋮⋮</span>
-             <span class="row-move-btns">
-               <button type="button" class="btn-move" data-move-up title="1つ上へ移動（Alt+↑ / Space連打）" ${vPos === 0 ? "disabled" : ""}>▲</button>
-               <button type="button" class="btn-move" data-move-down title="1つ下へ移動（Alt+↓ / Space連打）" ${vPos === totalVisible - 1 ? "disabled" : ""}>▼</button>
-             </span>
-             <strong>${++activeSeq}</strong>`;
+          : `<span class="drag-handle" title="ドラッグして並び替え（キーボードは Alt+↑/↓）">⋮⋮</span><strong>${++activeSeq}</strong>`;
 
         const confBadge =
           item.confidence === "learned" || item.confidence === "rule"
@@ -910,8 +1042,10 @@
           cn.remarks || (item.summary ? `元(摘要): ${item.summary}` : "");
         const creditNote =
           cn.receipt_type || (item.credit ? `元(贷方): ${item.credit}` : "");
-        const dateChanged = Boolean(item.source_date && item.date !== item.source_date);
-        const dateNote = dateChanged ? `元(仕訳日): ${item.source_date}` : "";
+        const dtDisplay = item.datetime_display || item.date || "";
+        const origDt = item.source_datetime || item.source_date || "";
+        const dateChanged = Boolean(origDt && dtDisplay !== origDt);
+        const dateNote = dateChanged ? `元(仕訳): ${origDt}` : "";
 
         const payeeChanged = Boolean(item.location && item.payee && item.payee !== item.location);
         const remarksChanged = Boolean(item.summary && item.remarks !== item.summary);
@@ -929,7 +1063,7 @@
             <td class="drag-cell">${noCell}</td>
             <td>
               <div class="date-cell-wrap">
-                <input type="date" data-field="date" value="${esc(item.date)}" ${dis} />
+                <input type="text" data-field="datetime_display" value="${esc(dtDisplay)}" placeholder="2026-10-18 08:30" ${dis} />
                 <a class="btn-date-cal" data-cal-link href="${esc(buildGoogleCalendarDayUrl(item.date))}" target="_blank" rel="noopener" title="この日の Google カレンダーを開く">📅</a>
               </div>
               <div class="source-diff ${dateChanged ? "changed" : ""}" data-diff="date">${esc(dateNote)}</div>
@@ -988,24 +1122,23 @@
         excludeBtn.onclick = () => toggleItemExcluded(id, true);
       }
 
-      // Keyboard & click Up/Down buttons
-      const upBtn = tr.querySelector("[data-move-up]");
-      if (upBtn) {
-        upBtn.onclick = () => moveWorkingItem(idx, -1, "[data-move-up]");
-      }
-      const downBtn = tr.querySelector("[data-move-down]");
-      if (downBtn) {
-        downBtn.onclick = () => moveWorkingItem(idx, 1, "[data-move-down]");
-      }
-
-      // Alt + ArrowUp / ArrowDown from ANY input inside the row moves the row while keeping focus!
+      // Alt + ArrowUp / ArrowDown from ANY input inside the row moves the row while keeping focus & scroll!
       tr.querySelectorAll("[data-field]").forEach((input) => {
         input.addEventListener("keydown", (e) => {
           if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
             e.preventDefault();
             const field = input.dataset.field;
-            // Persist current unsaved input value before moving
-            item[field] = field === "amount" ? Number(input.value || 0) : input.value;
+            if (field === "datetime_display") {
+              const parsed = normalizeDateTimeInput(input.value, item.date);
+              if (parsed) {
+                item.date = parsed.date;
+                item.time = parsed.time;
+                item.datetime_display = parsed.datetime_display;
+                item.datetime_iso = parsed.datetime_iso;
+              }
+            } else {
+              item[field] = field === "amount" ? Number(input.value || 0) : input.value;
+            }
             moveWorkingItem(idx, e.key === "ArrowUp" ? -1 : 1, `[data-field="${field}"]`);
           }
         });
@@ -1015,23 +1148,26 @@
       tr.querySelectorAll("[data-field]").forEach((input) => {
         input.onchange = () => {
           const field = input.dataset.field;
-          item[field] = field === "amount" ? Number(input.value || 0) : input.value;
+          if (field === "datetime_display") {
+            const parsed = normalizeDateTimeInput(input.value, item.date);
+            if (!parsed) {
+              toast(`日時の形式を確認してください（例: 2026-10-18 または １０／１８ ８：３０）`, "error");
+              input.value = item.datetime_display || item.date || "";
+              return;
+            }
+            item.date = parsed.date;
+            item.time = parsed.time;
+            item.datetime_display = parsed.datetime_display;
+            item.datetime_iso = parsed.datetime_iso;
+            input.value = parsed.datetime_display;
 
-          if (field === "receipt_type") {
-            item.has_receipt = item.receipt_type === "none" ? "無" : "有";
-            const hasSel = tr.querySelector('[data-field="has_receipt"]');
-            if (hasSel) hasSel.value = item.has_receipt;
-          } else if (field === "has_receipt" && item.has_receipt === "無") {
-            item.receipt_type = "none";
-            const typeSel = tr.querySelector('[data-field="receipt_type"]');
-            if (typeSel) typeSel.value = "none";
-          } else if (field === "date") {
             const calLink = tr.querySelector("[data-cal-link]");
             if (calLink) calLink.href = buildGoogleCalendarDayUrl(item.date);
             const diffEl = tr.querySelector('[data-diff="date"]');
             if (diffEl) {
-              const changed = Boolean(item.source_date && item.date !== item.source_date);
-              diffEl.textContent = changed ? `元(仕訳日): ${item.source_date}` : "";
+              const origDt = item.source_datetime || item.source_date || "";
+              const changed = Boolean(origDt && item.datetime_display !== origDt);
+              diffEl.textContent = changed ? `元(仕訳): ${origDt}` : "";
               diffEl.classList.toggle("changed", changed);
             }
             if (state.calendarEvents[item.date]) {
@@ -1039,14 +1175,26 @@
             } else if (state.config.google_calendar_ical_url && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
               loadCalendarEventsForWorkingItems(false);
             }
-          } else if (field === "payee") {
-            const diffEl = tr.querySelector('[data-diff="payee"]');
-            if (diffEl && item.location) {
-              const changed = item.payee !== item.location;
-              diffEl.textContent = changed
-                ? `位置「${item.location}」→「${item.payee}」`
-                : `元(位置): ${item.location}`;
-              diffEl.classList.toggle("changed", changed);
+          } else {
+            item[field] = field === "amount" ? Number(input.value || 0) : input.value;
+
+            if (field === "receipt_type") {
+              item.has_receipt = item.receipt_type === "none" ? "無" : "有";
+              const hasSel = tr.querySelector('[data-field="has_receipt"]');
+              if (hasSel) hasSel.value = item.has_receipt;
+            } else if (field === "has_receipt" && item.has_receipt === "無") {
+              item.receipt_type = "none";
+              const typeSel = tr.querySelector('[data-field="receipt_type"]');
+              if (typeSel) typeSel.value = "none";
+            } else if (field === "payee") {
+              const diffEl = tr.querySelector('[data-diff="payee"]');
+              if (diffEl && item.location) {
+                const changed = item.payee !== item.location;
+                diffEl.textContent = changed
+                  ? `位置「${item.location}」→「${item.payee}」`
+                  : `元(位置): ${item.location}`;
+                diffEl.classList.toggle("changed", changed);
+              }
             }
           }
 
@@ -1213,7 +1361,7 @@
               <input type="checkbox" data-check-no="${no}" ${checked ? "checked" : ""} ${isPaper || isNone ? "disabled" : ""} />
             </td>
             <td><strong>${no}</strong></td>
-            <td>${esc(item.date)}</td>
+            <td style="white-space:nowrap;font-size:12px;">${esc(item.datetime_display || item.date)}</td>
             <td>
               <div><strong>${esc(item.payee)}</strong></div>
               <div class="hint">${esc(item.remarks || item.category)}</div>
@@ -2162,19 +2310,23 @@
     };
     $("btn-sort-step2-date").onclick = () => {
       const sorted = [...state.workingItems].sort((a, b) =>
-        (a.date || "").localeCompare(b.date || "")
+        (a.datetime_display || a.date || "").localeCompare(b.datetime_display || b.date || "")
       );
       reorderWorkingItems(sorted);
       renderStep2();
-      toast("日付昇順に並び替えました（同日内の順序は維持されています）", "success");
+      scheduleDraftSave();
+      toast("日時昇順に並び替えました（同日内の順序は維持されています）", "success");
     };
     $("btn-learn-all-modified").onclick = learnAllModified;
     $("btn-add-manual-row").onclick = () => {
+      const today = todayISO();
       state.workingItems.push({
         id: `manual_${Date.now()}`,
         is_manual: true,
         excluded: false,
-        date: todayISO(),
+        date: today,
+        datetime_display: today,
+        datetime_iso: `${today}T00:00`,
         location: "",
         summary: "",
         category: "出張旅費",
@@ -2187,6 +2339,7 @@
         match_reason: "手動追加",
       });
       renderStep2();
+      scheduleDraftSave();
     };
 
     // Step 3

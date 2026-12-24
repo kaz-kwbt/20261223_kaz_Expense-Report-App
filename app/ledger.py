@@ -254,12 +254,15 @@ def read_ledger_bytes(
             if is_negative:
                 flags.append("negative_amount")
 
+            has_time = dt.hour != 0 or dt.minute != 0
             raw_items.append(
                 {
                     "id": f"row_{r_idx}",
                     "source_row": r_idx,
                     "datetime_iso": dt.isoformat(timespec="minutes"),
+                    "datetime_display": dt.strftime("%Y-%m-%d %H:%M") if has_time else d.isoformat(),
                     "date": d.isoformat(),
+                    "time": dt.strftime("%H:%M") if has_time else "",
                     "location": location,
                     "summary": summary,
                     "debit": debit,

@@ -270,11 +270,24 @@ def list_cloud_screenshots(client_id: str, tenant_id: str, folder_path: str) -> 
     except Exception:
         pass
 
+    if not folder_web_url:
+        try:
+            root_resp = httpx.get(
+                f"{GRAPH_BASE}/me/drive/root",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"$select": "webUrl"},
+                timeout=15.0,
+            )
+            if root_resp.status_code == 200:
+                folder_web_url = root_resp.json().get("webUrl", "")
+        except Exception:
+            pass
+
     url = f"{GRAPH_BASE}/me/drive/root:/{encoded}:/children"
     resp = httpx.get(
         url,
         headers={"Authorization": f"Bearer {token}"},
-        params={"$top": 100, "$expand": "thumbnails"},
+        params={"$top": 200, "$expand": "thumbnails"},
         timeout=20.0,
     )
     if resp.status_code == 404:

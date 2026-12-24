@@ -65,10 +65,12 @@ def test_ledger_readonly_sorting_and_edge_cases(tmp_path: Path) -> None:
     items = res["items"]
     assert len(items) == 5  # 智科環球 row excluded
 
-    # Strictly sorted ascending by date in memory
+    # Strictly sorted ascending by date in memory & includes time display
     dates = [i["date"] for i in items]
     assert dates == sorted(dates)
     assert items[0]["location"] == "西鉄柳川駅"
+    assert items[0]["datetime_display"] == "2026-11-02 08:30"
+    assert items[0]["time"] == "08:30"
     assert items[0]["category"] == "出張旅費"
     assert items[0]["payee"] == "西鉄"
     assert items[0]["remarks"] == "西鉄柳川駅"
@@ -164,10 +166,11 @@ def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) 
     img_path = shot_dir / "icoca.png"
     Image.new("RGB", (600, 900), color=(40, 120, 200)).save(img_path)
 
-    # 30 items (> 26 default template slots) to test dynamic row insertion
+    # 30 items (> 26 default template slots) to test dynamic row insertion + datetime with date-only format
     items = [
         {
             "date": f"2026-11-{(i % 28) + 1:02d}",
+            "datetime_display": f"2026-11-{(i % 28) + 1:02d} 08:30",
             "category": "出張旅費",
             "payee": f"鉄道会社{i}",
             "has_receipt": "有",
@@ -200,6 +203,9 @@ def test_export_creator_applicant_dynamic_rows_and_no_overwrite(tmp_path: Path) 
     assert ws1["C3"].value == "冯熙"
     assert ws1["C4"].value == "天山アルテック大阪事務所"
     assert ws1["A8"].value == 1
+    assert isinstance(ws1["B8"].value, datetime)
+    assert ws1["B8"].value.hour == 8 and ws1["B8"].value.minute == 30
+    assert "h" not in ws1["B8"].number_format.lower()
     assert ws1["A37"].value == 30
     assert ws1["E38"].value == "合計"
     assert ws1["F38"].value == "=SUM(F8:F37)"
@@ -267,7 +273,7 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.6.0"
+    assert r_meta.json()["version"] == "0.7.0"
     assert "ledger_path" not in r_meta.json()["config"]
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]

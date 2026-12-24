@@ -393,8 +393,37 @@ input:focus, select:focus {
 }
 
 .data-table tr.row-excluded {
-  opacity: 0.55;
-  background: #f8fafc;
+  opacity: 0.58;
+  background: #cbd5e1 !important;
+}
+
+#step2-tbody tr {
+  background: #e2e8f0;
+  scroll-margin-top: 96px;
+  scroll-margin-bottom: 80px;
+}
+
+#step2-tbody tr:nth-child(even) {
+  background: #d8e1ec;
+}
+
+#step2-tbody td {
+  border-bottom: 1px solid #cbd5e1;
+}
+
+#step2-tbody input[type="text"],
+#step2-tbody input[type="number"],
+#step2-tbody select {
+  background: #ffffff;
+  border-color: #94a3b8;
+}
+
+#step2-tbody .source-diff {
+  color: #475569;
+}
+
+#step2-tbody .source-diff.changed {
+  color: #334155;
 }
 
 .data-table tr.row-excluded td {
@@ -1153,10 +1182,42 @@ tr.drag-over-bottom td {
   border-radius: 8px;
   font-size: 13px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 480px;
 }
 
 .toast.error { background: var(--danger); }
 .toast.success { background: var(--success); }
+
+.toast-msg {
+  flex: 1;
+  word-break: break-word;
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.toast-btn {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toast-btn:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
 
 .hint-box {
   font-size: 12px;
