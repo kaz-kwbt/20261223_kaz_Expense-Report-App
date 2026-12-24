@@ -21,7 +21,9 @@ from app import onedrive
 from app.receipts import (
     find_cached_cloud_receipts,
     list_uploaded_receipts,
+    re_auto_trim_receipt,
     resolve_receipt_path,
+    restore_original_receipt,
     save_cropped_image,
     save_data_url_image,
     save_uploaded_receipt,
@@ -110,6 +112,11 @@ class CropImageRequest(BaseModel):
     crop_w: float
     crop_h: float
     normalized: bool = True
+
+
+class ImageActionRequest(BaseModel):
+    image_id: str
+    tolerance: int = 20
 
 
 class ValidateRequest(BaseModel):
@@ -532,6 +539,24 @@ def crop_receipt_endpoint(req: CropImageRequest) -> dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"トリミングに失敗しました: {exc}") from exc
+
+
+@app.post("/api/receipts/restore-original")
+def restore_original_endpoint(req: ImageActionRequest) -> dict[str, Any]:
+    try:
+        return restore_original_receipt(req.image_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"全体への復元に失敗しました: {exc}") from exc
+
+
+@app.post("/api/receipts/auto-trim")
+def auto_trim_endpoint(req: ImageActionRequest) -> dict[str, Any]:
+    try:
+        return re_auto_trim_receipt(req.image_id, tolerance=req.tolerance)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"自動トリミングに失敗しました: {exc}") from exc
 
 
 @app.post("/api/validate")

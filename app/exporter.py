@@ -328,7 +328,10 @@ def _prepare_sheet2(
 
     item_by_no = {idx: item for idx, item in enumerate(items, start=1)}
 
-    # 1. Electronic receipt groups sorted by smallest item_no -> E-01, E-02, ...
+    # Build unified chronological groups following Step 3 / Sheet1 item order:
+    # - Electronic receipts (single or multi-item) are placed at their smallest item_no,
+    #   keeping all items of the same image grouped consecutively.
+    # - Paper receipts stay right in their original item_no order (not pushed to the end).
     electronic_groups: list[dict[str, Any]] = []
     for link in receipt_links:
         nos = sorted({int(n) for n in link.get("item_nos", []) if str(n).isdigit()})
@@ -336,19 +339,34 @@ def _prepare_sheet2(
             continue
         electronic_groups.append(
             {
+                "kind": "electronic",
                 "sort_key": nos[0],
                 "item_nos": nos,
                 "image_id": link.get("image_id", ""),
             }
         )
     electronic_groups.sort(key=lambda g: g["sort_key"])
+    for e_idx, g in enumerate(electronic_groups, start=1):
+        g["receipt_id"] = f"E-{e_idx:02d}"
 
-    # 2. Paper receipt rows sorted by item_no -> P-01, P-02, ...
-    paper_nos = [
-        idx
-        for idx, item in enumerate(items, start=1)
-        if item.get("has_receipt", "有") == "有" and item.get("receipt_type") == "paper"
-    ]
+    paper_groups: list[dict[str, Any]] = []
+    p_seq = 0
+    for idx, item in enumerate(items, start=1):
+        if item.get("has_receipt", "有") == "有" and item.get("receipt_type") == "paper":
+            p_seq += 1
+            paper_groups.append(
+                {
+                    "kind": "paper",
+                    "sort_key": idx,
+                    "item_nos": [idx],
+                    "receipt_id": f"P-{p_seq:02d}",
+                }
+            )
+
+    all_groups = sorted(
+        electronic_groups + paper_groups,
+        key=lambda g: (g["sort_key"], 0 if g["kind"] == "electronic" else 1),
+    )
 
     # Large, crisp image dimensions inside col G (width=96 ≈ 680px) -> ~2 rows per A4 page
     max_img_w_px = 650
@@ -389,12 +407,22 @@ def _prepare_sheet2(
 
     cur_row = 2
 
-    # Write Electronic receipts (E-01, E-02, ...)
-    for e_idx, group in enumerate(electronic_groups, start=1):
-        receipt_id = f"E-{e_idx:02d}"
+    for group in all_groups:
+        receipt_id = group["receipt_id"]
         nos = group["item_nos"]
-        primary_no = nos[0]
 
+        if group["kind"] == "paper":
+            item_no = nos[0]
+            _write_meta_cells(cur_row, item_no, "紙", receipt_id)
+            g_cell = ws2.cell(cur_row, 7, "紙")
+            g_cell.font = Font(name=FONT_NAME, size=11)
+            g_cell.border = THIN_BORDER
+            g_cell.alignment = Alignment(horizontal="left", vertical="top")
+            ws2.row_dimensions[cur_row].height = paper_row_height_pt
+            cur_row += 1
+            continue
+
+        primary_no = nos[0]
         for pos, item_no in enumerate(nos):
             _write_meta_cells(cur_row, item_no, "電子", receipt_id)
             g_cell = ws2.cell(cur_row, 7)
@@ -441,17 +469,6 @@ def _prepare_sheet2(
                 ws2.row_dimensions[cur_row].height = 24.0
 
             cur_row += 1
-
-    # Write Paper receipts (P-01, P-02, ...) with spacious paste box height (~2 per A4 page)
-    for p_idx, item_no in enumerate(paper_nos, start=1):
-        receipt_id = f"P-{p_idx:02d}"
-        _write_meta_cells(cur_row, item_no, "紙", receipt_id)
-        g_cell = ws2.cell(cur_row, 7, "紙")
-        g_cell.font = Font(name=FONT_NAME, size=11)
-        g_cell.border = THIN_BORDER
-        g_cell.alignment = Alignment(horizontal="left", vertical="top")
-        ws2.row_dimensions[cur_row].height = paper_row_height_pt
-        cur_row += 1
 
     last_row = max(1, cur_row - 1)
     ws2.auto_filter.ref = f"A1:G{last_row}"

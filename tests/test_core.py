@@ -275,7 +275,7 @@ def test_api_smoke() -> None:
 
     r_meta = client.get("/api/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["version"] == "0.8.0"
+    assert r_meta.json()["version"] == "0.9.0"
     assert "ledger_path" not in r_meta.json()["config"]
     assert "web_excel_url" in r_meta.json()["config"]
     assert "google_calendar_url" in r_meta.json()["config"]
@@ -378,3 +378,68 @@ def test_draft_save_load_delete(tmp_path: Path, monkeypatch) -> None:
     r_del = client.delete("/api/draft")
     assert r_del.status_code == 200
     assert client.get("/api/draft").json()["exists"] is False
+
+
+def test_sheet2_preserves_step3_mixed_paper_and_electronic_order(tmp_path: Path) -> None:
+    shot_dir = tmp_path / "shots"
+    shot_dir.mkdir()
+    Image.new("RGB", (400, 500), color=(30, 80, 160)).save(shot_dir / "e1.png")
+    Image.new("RGB", (400, 500), color=(80, 160, 30)).save(shot_dir / "e2.png")
+
+    # 1: Paper, 2: Elec(E-01 with 4), 3: Paper, 4: Elec(E-01), 5: Elec(E-02)
+    items = [
+        {"date": "2026-11-01", "category": "実験用品", "payee": "店1", "has_receipt": "有", "receipt_type": "paper", "amount": 500},
+        {"date": "2026-11-02", "category": "出張旅費", "payee": "駅2", "has_receipt": "有", "receipt_type": "electronic", "amount": 300},
+        {"date": "2026-11-03", "category": "実験用品", "payee": "店3", "has_receipt": "有", "receipt_type": "paper", "amount": 700},
+        {"date": "2026-11-04", "category": "出張旅費", "payee": "駅4", "has_receipt": "有", "receipt_type": "electronic", "amount": 400},
+        {"date": "2026-11-05", "category": "出張旅費", "payee": "宿5", "has_receipt": "有", "receipt_type": "electronic", "amount": 9000},
+    ]
+    res = export_expense_report(
+        items=items,
+        receipt_links=[
+            {"image_id": "folder::e1.png", "item_nos": [2, 4]},
+            {"image_id": "folder::e2.png", "item_nos": [5]},
+        ],
+        creator_name="川端",
+        applicant_name="冯熙",
+        department="天山アルテック大阪事務所",
+        screenshot_dir=str(shot_dir),
+        output_dir=str(tmp_path / "out"),
+    )
+    wb = openpyxl.load_workbook(res["output_path"])
+    ws2 = wb["Sheet2"]
+    row_nos = [ws2.cell(r, 1).value for r in range(2, 7)]
+    row_rids = [ws2.cell(r, 6).value for r in range(2, 7)]
+    assert row_nos == [1, 2, 4, 3, 5]
+    assert row_rids == ["P-01", "E-01", "E-01", "P-02", "E-02"]
+    wb.close()
+
+
+def test_auto_trim_and_restore_original(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(receipts_mod, "UPLOADS_DIR", tmp_path / "uploads")
+    # 600x800 white page with a 200x300 dark receipt block centered inside
+    img = Image.new("RGB", (600, 800), color=(255, 255, 255))
+    for x in range(200, 400):
+        for y in range(250, 550):
+            img.putpixel((x, y), (30, 30, 30))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    saved = receipts_mod.save_uploaded_receipt("receipt_margin.png", buf.getvalue())[0]
+    assert saved["auto_trimmed"] is True
+    assert saved["has_original"] is True
+    # Content is 200x300 + breathing margins on each side -> much smaller than 600x800, bigger than 200x300
+    assert 220 <= saved["width"] < 300
+    assert 320 <= saved["height"] < 400
+
+    # Restore full original
+    restored = receipts_mod.restore_original_receipt(saved["id"])
+    assert restored["width"] == 600
+    assert restored["height"] == 800
+    assert restored["auto_trimmed"] is False
+
+    # Re-run auto-trim
+    retrimmed = receipts_mod.re_auto_trim_receipt(saved["id"])
+    assert retrimmed["auto_trimmed"] is True
+    assert 220 <= retrimmed["width"] < 300
+    assert 320 <= retrimmed["height"] < 400

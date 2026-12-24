@@ -1,5 +1,5 @@
 (() => {
-  const FRONTEND_VERSION = "0.8.0";
+  const FRONTEND_VERSION = "0.9.0";
 
   const state = {
     version: FRONTEND_VERSION,
@@ -1934,6 +1934,8 @@
     placeholder.classList.add("hidden");
     $("active-img-name").textContent = img.filename;
     $("btn-open-crop").disabled = false;
+    $("btn-restore-original").disabled = false;
+    $("btn-auto-trim").disabled = false;
     updateLinkButtonsState();
     applyViewerZoom();
 
@@ -1975,6 +1977,67 @@
       } catch (err) {
         toast(err.message, "error");
       }
+    }
+  }
+
+  function syncUpdatedReceiptUrl(imageId, newUrl) {
+    // Update activeImage, activeImagePages, cloudImportedMap, uploadedImages, and receiptLinks in-place
+    if (state.activeImage && state.activeImage.id === imageId) {
+      state.activeImage.url = newUrl;
+      $("active-img-preview").src = newUrl;
+    }
+    state.activeImagePages.forEach((p) => {
+      if (p.id === imageId) p.url = newUrl;
+    });
+    Object.values(state.cloudImportedMap).forEach((entry) => {
+      (entry.items || []).forEach((it) => {
+        if (it.id === imageId) it.url = newUrl;
+      });
+    });
+    state.uploadedImages.forEach((it) => {
+      if (it.id === imageId) it.url = newUrl;
+    });
+    state.receiptLinks.forEach((l) => {
+      if (l.image_id === imageId) l.image_url = newUrl;
+    });
+    renderCloudGallery(state.cloudImages);
+    renderGallery("upload-gallery", state.uploadedImages);
+    renderReceiptLinks();
+    scheduleDraftSave();
+  }
+
+  async function restoreOriginalActiveImage() {
+    if (!state.activeImage) return;
+    try {
+      const res = await api("/api/receipts/restore-original", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_id: state.activeImage.id }),
+      });
+      syncUpdatedReceiptUrl(state.activeImage.id, res.url);
+      toast("証憑をトリミング前の全体画像に戻しました", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function reAutoTrimActiveImage() {
+    if (!state.activeImage) return;
+    try {
+      const res = await api("/api/receipts/auto-trim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_id: state.activeImage.id, tolerance: 20 }),
+      });
+      syncUpdatedReceiptUrl(state.activeImage.id, res.url);
+      toast(
+        res.auto_trimmed
+          ? "上下左右の余白を自動トリミングしました"
+          : "余白が検出されませんでした（全体画像そのままです）",
+        "success"
+      );
+    } catch (err) {
+      toast(err.message, "error");
     }
   }
 
@@ -2079,7 +2142,7 @@
               <span class="badge badge-neutral">P-01〜P-${String(paperCount).padStart(2, "0")}</span>
               ${paperNos.map((n) => `<span class="badge badge-neutral">No.${n}</span>`).join("")}
             </div>
-            <div class="hint">電子証憑の後ろに 1行1明細 で「紙」（貼付用の広い枠）で出力されます</div>
+            <div class="hint">明細番号順（Step 3 の順）に「紙」（貼付用の広い枠）で出力されます</div>
           </div>
         </div>
       `);
@@ -2660,6 +2723,8 @@
     };
     $("btn-link-image").onclick = linkActiveImage;
     $("btn-open-crop").onclick = openCropModal;
+    $("btn-restore-original").onclick = restoreOriginalActiveImage;
+    $("btn-auto-trim").onclick = reAutoTrimActiveImage;
 
     document.querySelectorAll("[data-img-tab]").forEach((btn) => {
       btn.onclick = () => {

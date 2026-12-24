@@ -3,19 +3,22 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import shutil
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from app.config import UPLOADS_DIR
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 RECEIPT_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 MAX_PDF_PAGES = 5
+ORIG_SUFFIX = ".orig.png"
 
 
 def ensure_uploads_dir() -> Path:
@@ -59,7 +62,9 @@ def list_uploaded_receipts() -> list[dict[str, Any]]:
     files = [
         p
         for p in UPLOADS_DIR.iterdir()
-        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        if p.is_file()
+        and p.suffix.lower() in IMAGE_EXTENSIONS
+        and not p.name.endswith(ORIG_SUFFIX)
     ]
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     results: list[dict[str, Any]] = []
@@ -72,7 +77,8 @@ def list_uploaded_receipts() -> list[dict[str, Any]]:
                 "filename": p.name,
                 "size_bytes": stat.st_size,
                 "modified_at": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
-                "url": f"/api/receipts/image?source=upload&name={p.name}",
+                "has_original": _orig_path_for(p).is_file(),
+                "url": f"/api/receipts/image?source=upload&name={p.name}&v={int(stat.st_mtime)}",
             }
         )
     return results
@@ -108,7 +114,93 @@ def resolve_receipt_id(image_id: str, screenshot_dir: str) -> Path:
     return resolve_receipt_path(source, name, screenshot_dir)
 
 
-def _build_receipt_item(out_path: Path, display_name: str, width: int, height: int, is_pdf: bool = False, page: int = 1, total_pages: int = 1) -> dict[str, Any]:
+def _orig_path_for(active_path: Path) -> Path:
+    return active_path.with_name(f"{active_path.stem}{ORIG_SUFFIX}")
+
+
+def _detect_border_bg_color(rgb: Image.Image) -> tuple[int, int, int]:
+    """Detect dominant margin background color from corners (white, dark, or light-gray)."""
+    w, h = rgb.size
+    sample_pts = [
+        (0, 0),
+        (w - 1, 0),
+        (0, h - 1),
+        (w - 1, h - 1),
+        (w // 2, 0),
+        (w // 2, h - 1),
+        (0, h // 2),
+        (w - 1, h // 2),
+    ]
+    pixels = [rgb.getpixel((max(0, min(w - 1, x)), max(0, min(h - 1, y)))) for x, y in sample_pts]
+    # Pick median channel values across border samples
+    rs = sorted(p[0] for p in pixels)
+    gs = sorted(p[1] for p in pixels)
+    bs = sorted(p[2] for p in pixels)
+    mid = len(pixels) // 2
+    return (rs[mid], gs[mid], bs[mid])
+
+
+def auto_trim_pil_image(
+    img: Image.Image,
+    *,
+    tolerance: int = 20,
+    margin_ratio: float = 0.018,
+    min_margin_px: int = 16,
+) -> tuple[Image.Image, bool]:
+    """Trim uniform outer margins (top/bottom/left/right) while preserving a clean breathing margin."""
+    if img.mode == "RGBA":
+        # Composite transparent areas onto white so alpha-padded PNGs trim cleanly
+        bg_white = Image.new("RGB", img.size, (255, 255, 255))
+        bg_white.paste(img, mask=img.split()[3])
+        rgb = bg_white
+    elif img.mode != "RGB":
+        rgb = img.convert("RGB")
+    else:
+        rgb = img
+
+    w, h = rgb.size
+    if w < 32 or h < 32:
+        return rgb, False
+
+    bg_color = _detect_border_bg_color(rgb)
+    diff = ImageChops.difference(rgb, Image.new("RGB", (w, h), bg_color)).convert("L")
+    mask = diff.point(lambda p: 255 if p > tolerance else 0)
+    bbox = mask.getbbox()
+    if not bbox:
+        return rgb, False
+
+    left, top, right, bottom = bbox
+    content_w = right - left
+    content_h = bottom - top
+
+    # Safety guard: avoid over-trimming to a tiny speck
+    if content_w < max(24, int(w * 0.05)) or content_h < max(24, int(h * 0.05)):
+        return rgb, False
+
+    margin = max(min_margin_px, int(round(min(w, h) * margin_ratio)))
+    crop_left = max(0, left - margin)
+    crop_top = max(0, top - margin)
+    crop_right = min(w, right + margin)
+    crop_bottom = min(h, bottom + margin)
+
+    # Skip crop if it barely removes anything (< 4px total change)
+    if (crop_left <= 2 and crop_top <= 2 and crop_right >= w - 2 and crop_bottom >= h - 2):
+        return rgb, False
+
+    return rgb.crop((crop_left, crop_top, crop_right, crop_bottom)), True
+
+
+def _build_receipt_item(
+    out_path: Path,
+    display_name: str,
+    width: int,
+    height: int,
+    is_pdf: bool = False,
+    page: int = 1,
+    total_pages: int = 1,
+    auto_trimmed: bool = False,
+) -> dict[str, Any]:
+    ts = int(time.time() * 1000)
     return {
         "id": f"upload::{out_path.name}",
         "source": "upload",
@@ -120,8 +212,23 @@ def _build_receipt_item(out_path: Path, display_name: str, width: int, height: i
         "is_pdf": is_pdf,
         "page": page,
         "total_pages": total_pages,
-        "url": f"/api/receipts/image?source=upload&name={out_path.name}",
+        "has_original": _orig_path_for(out_path).is_file(),
+        "auto_trimmed": auto_trimmed,
+        "url": f"/api/receipts/image?source=upload&name={out_path.name}&v={ts}",
     }
+
+
+def _save_with_original_and_autotrim(pil_img: Image.Image, out_path: Path) -> tuple[int, int, bool]:
+    """Save full original backup (.orig.png) and auto-trimmed active image (.png)."""
+    if pil_img.mode not in ("RGB", "RGBA"):
+        pil_img = pil_img.convert("RGB")
+    orig_path = _orig_path_for(out_path)
+    pil_img.save(orig_path, format="PNG")
+
+    trimmed_img, did_trim = auto_trim_pil_image(pil_img)
+    trimmed_img.save(out_path, format="PNG")
+    w, h = trimmed_img.size
+    return w, h, did_trim
 
 
 def find_cached_cloud_receipts(cache_key: str, display_name: str, is_pdf: bool = False) -> list[dict[str, Any]]:
@@ -130,8 +237,10 @@ def find_cached_cloud_receipts(cache_key: str, display_name: str, is_pdf: bool =
         return []
     ensure_uploads_dir()
     digest = hashlib.sha1(cache_key.encode("utf-8")).hexdigest()[:14]
-    prefix = f"odcache_{digest}_"
-    matches = sorted(UPLOADS_DIR.glob(f"{prefix}*.png"))
+    prefix = f"odcache2_{digest}_"
+    matches = sorted(
+        p for p in UPLOADS_DIR.glob(f"{prefix}*.png") if not p.name.endswith(ORIG_SUFFIX)
+    )
     if not matches:
         return []
 
@@ -149,7 +258,7 @@ def find_cached_cloud_receipts(cache_key: str, display_name: str, is_pdf: bool =
 
 
 def save_uploaded_receipt(filename: str, content: bytes, cache_key: str = "") -> list[dict[str, Any]]:
-    """Save an uploaded image or PDF receipt (rendering PDF pages to crisp PNGs)."""
+    """Save an uploaded image or PDF receipt with full original backup + automatic margin trimming."""
     ensure_uploads_dir()
     ext = Path(filename).suffix.lower()
     is_pdf = ext == ".pdf"
@@ -164,7 +273,7 @@ def save_uploaded_receipt(filename: str, content: bytes, cache_key: str = "") ->
 
     if cache_key:
         digest = hashlib.sha1(cache_key.encode("utf-8")).hexdigest()[:14]
-        base_prefix = f"odcache_{digest}"
+        base_prefix = f"odcache2_{digest}"
     else:
         base_prefix = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}_{safe_stem}"
 
@@ -177,14 +286,11 @@ def save_uploaded_receipt(filename: str, content: bytes, cache_key: str = "") ->
             results: list[dict[str, Any]] = []
             for p_idx in range(total_pages):
                 page = pdf[p_idx]
-                bitmap = page.render(scale=2.0)
+                bitmap = page.render(scale=2.2)
                 pil_img = bitmap.to_pil()
-                if pil_img.mode not in ("RGB", "RGBA"):
-                    pil_img = pil_img.convert("RGB")
                 out_name = f"{base_prefix}_p{p_idx + 1}.png"
                 out_path = UPLOADS_DIR / out_name
-                pil_img.save(out_path, format="PNG")
-                w, h = pil_img.size
+                w, h, did_trim = _save_with_original_and_autotrim(pil_img, out_path)
                 label = f"{filename} (p{p_idx + 1}/{total_pages})" if total_pages > 1 else filename
                 results.append(
                     _build_receipt_item(
@@ -195,6 +301,7 @@ def save_uploaded_receipt(filename: str, content: bytes, cache_key: str = "") ->
                         is_pdf=True,
                         page=p_idx + 1,
                         total_pages=total_pages,
+                        auto_trimmed=did_trim,
                     )
                 )
             return results
@@ -203,14 +310,49 @@ def save_uploaded_receipt(filename: str, content: bytes, cache_key: str = "") ->
 
     with Image.open(io.BytesIO(content)) as img:
         img = ImageOps.exif_transpose(img)
-        if img.mode not in ("RGB", "RGBA"):
-            img = img.convert("RGB")
         out_name = f"{base_prefix}_p1.png"
         out_path = UPLOADS_DIR / out_name
-        img.save(out_path, format="PNG")
-        w, h = img.size
+        w, h, did_trim = _save_with_original_and_autotrim(img, out_path)
 
-    return [_build_receipt_item(out_path, filename, w, h, is_pdf=False, page=1, total_pages=1)]
+    return [
+        _build_receipt_item(
+            out_path,
+            filename,
+            w,
+            h,
+            is_pdf=False,
+            page=1,
+            total_pages=1,
+            auto_trimmed=did_trim,
+        )
+    ]
+
+
+def restore_original_receipt(image_id: str, screenshot_dir: str = "") -> dict[str, Any]:
+    """Restore the untrimmed full original image in-place so existing links update automatically."""
+    active_path = resolve_receipt_id(image_id, screenshot_dir)
+    orig_path = _orig_path_for(active_path)
+    if not orig_path.is_file():
+        raise FileNotFoundError("元画像のバックアップが見つかりません（旧キャッシュの場合は再読込をお試しください）")
+    shutil.copyfile(orig_path, active_path)
+    with Image.open(active_path) as im:
+        w, h = im.size
+    return _build_receipt_item(active_path, active_path.name, w, h, auto_trimmed=False)
+
+
+def re_auto_trim_receipt(image_id: str, screenshot_dir: str = "", tolerance: int = 20) -> dict[str, Any]:
+    """Re-run automatic margin trimming from the full original (or current image if no backup)."""
+    active_path = resolve_receipt_id(image_id, screenshot_dir)
+    orig_path = _orig_path_for(active_path)
+    src_path = orig_path if orig_path.is_file() else active_path
+    with Image.open(src_path) as im:
+        im = ImageOps.exif_transpose(im)
+        if not orig_path.is_file():
+            im.save(orig_path, format="PNG")
+        trimmed, did_trim = auto_trim_pil_image(im, tolerance=tolerance)
+        trimmed.save(active_path, format="PNG")
+        w, h = trimmed.size
+    return _build_receipt_item(active_path, active_path.name, w, h, auto_trimmed=did_trim)
 
 
 def save_uploaded_image(filename: str, content: bytes) -> dict[str, Any]:
@@ -253,15 +395,11 @@ def save_cropped_image(
         cropped.save(out_path, format="PNG")
         cw, ch = cropped.size
 
-    return {
-        "id": f"upload::{out_name}",
-        "source": "upload",
-        "filename": out_name,
-        "width": cw,
-        "height": ch,
-        "size_bytes": out_path.stat().st_size,
-        "url": f"/api/receipts/image?source=upload&name={out_name}",
-    }
+        # Preserve full original backup so "全体に戻す" works even after manual cropping
+        parent_orig = _orig_path_for(src_path)
+        shutil.copyfile(parent_orig if parent_orig.is_file() else src_path, _orig_path_for(out_path))
+
+    return _build_receipt_item(out_path, out_name, cw, ch, auto_trimmed=False)
 
 
 def save_data_url_image(data_url: str, filename: str = "pasted.png") -> dict[str, Any]:
